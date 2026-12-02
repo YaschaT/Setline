@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "2026-12-02-4",
+      "date": "2026-12-02",
+      "title": "Ask Tally",
+      "items": [
+        "In Add food, snap your plate or a package, or just type what you ate (“three boiled eggs”), and Tally fills in the grams, kcal and macros. Change anything before you add it.",
+        "When something it can't see changes the numbers, like the sauce or the oil, Tally asks one quick question.",
+        "Tally uses Google's free Gemini AI. When it's busy, you still get a best guess from standard values."
+      ]
+    },
+    {
       "id": "2026-12-02-3",
       "date": "2026-12-02",
       "title": "Tidier Nutrition",

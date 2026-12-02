@@ -96,12 +96,12 @@ test("the free tier running out reads as busy", async () => {
   assert.equal(outcome.status, 429);
 });
 
-test("Flash busy, Flash-Lite answers; both busy, Tally is busy", async () => {
+test("Flash-Lite busy, Flash answers; both busy, Tally is busy", async () => {
   const provider = scan.providerFor({ GEMINI_API_KEY: "k" });
   const once = gemini(stoofvlees, 503, 200);
   const outcome = await scan.scanMeal({ text: "stoofvlees" }, provider, once.fetchImpl);
   assert.equal(outcome.status, 200);
-  assert.deepEqual(once.calls.map(modelOf), ["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+  assert.deepEqual(once.calls.map(modelOf), ["gemini-3.5-flash-lite", "gemini-3.8-flash"]);
 
   const both = gemini(stoofvlees, 503, 429);
   assert.equal((await scan.scanMeal({ text: "stoofvlees" }, provider, both.fetchImpl)).status, 429);
@@ -118,7 +118,7 @@ test("Flash thinks low, Flash-Lite keeps its own minimal default", () => {
   assert.equal(scan.geminiBody({ text: "x" }).generationConfig.thinkingConfig, undefined);
 });
 
-test("a Flash that never answers leaves Flash-Lite time, all within Vercel's 25 s", async () => {
+test("a first model that never answers leaves the second time, all within Vercel's 25 s", async () => {
   const timeouts = [];
   const calls = [];
   const fetchImpl = (url, init) => {
@@ -162,11 +162,11 @@ test("a request needs a photo or words", () => {
 
 test("only Google's free key is used: no key, no scan, whatever else is set", async () => {
   const provider = scan.providerFor({ GEMINI_API_KEY: " g " });
-  assert.deepEqual(provider, { kind: "google", apiKey: "g", model: "gemini-3.8-flash", fallback: "gemini-3.5-flash-lite" });
-  assert.deepEqual(scan.providerFor({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.5-flash-lite" }), {
+  assert.deepEqual(provider, { kind: "google", apiKey: "g", model: "gemini-3.5-flash-lite", fallback: "gemini-3.8-flash" });
+  assert.deepEqual(scan.providerFor({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.8-flash" }), {
     kind: "google",
     apiKey: "g",
-    model: "gemini-3.5-flash-lite",
+    model: "gemini-3.8-flash",
   });
   assert.equal(scan.providerFor({}), null);
   assert.equal(scan.providerFor({ GEMINI_API_KEY: "  " }), null);
@@ -174,7 +174,7 @@ test("only Google's free key is used: no key, no scan, whatever else is set", as
 
   const { fetchImpl, calls } = gemini(stoofvlees);
   await scan.scanMeal({ text: "dinner" }, provider, fetchImpl);
-  assert.match(calls[0].url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.8-flash:generateContent$/);
+  assert.match(calls[0].url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.5-flash-lite:generateContent$/);
 });
 
 test("thinking and fences around the answer don't hide it", () => {

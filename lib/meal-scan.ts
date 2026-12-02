@@ -4,9 +4,9 @@
  * asks one question when something it can't see changes the numbers — the
  * sauce, the oil, the portion.
  *
- * Gemini Flash does the looking, on Google's free tier: a GEMINI_API_KEY
+ * Gemini Flash-Lite does the looking, on Google's free tier: a GEMINI_API_KEY
  * from a project with no billing account, so Google has nothing to charge.
- * When Flash is overloaded or slow, Flash-Lite (free too) answers instead;
+ * When it's overloaded or slow, Gemini Flash (free too) answers instead;
  * when both are out of free allowance, Tally says it's busy. There is
  * deliberately no other route, paid or "free with a card".
  * The phone only ever talks to this server.
@@ -96,15 +96,17 @@ export const RESPONSE_SCHEMA = {
   required: ["say", "items"],
 } as const;
 
-/** A Flash model with a free tier on Google's pricing page (checked
- * 2026-12-02). GEMINI_MODEL can swap it if Google retires this one. */
+/** Free on Google's pricing page, the Flash-Lite Google recommends for new
+ * projects, and quick: it thinks minimally (checked 2026-12-02). The bigger
+ * gemini-3.8-flash answered "high demand" or took past 25 s on the free tier
+ * three times out of three. GEMINI_MODEL can swap it if Google retires it. */
 export function modelName(env: Record<string, string | undefined> = process.env) {
-  return env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
+  return env.GEMINI_MODEL?.trim() || "gemini-3.5-flash-lite";
 }
 
-/** Also free, lighter and much quicker: asked when the Flash model is too
- * busy or too slow. Each model has its own free allowance. */
-export const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+/** Also free: asked when the first model is busy, slow or confused. Each
+ * model has its own free allowance. */
+export const FALLBACK_MODEL = "gemini-3.8-flash";
 
 /** How hard a model thinks before answering. Flash defaults to "medium",
  * which is slow; "low" is its lowest. Flash-Lite already thinks minimally,
@@ -236,7 +238,7 @@ export function validRequest(body: unknown): ScanRequest | null {
 /** Vercel stops an edge function that hasn't answered in 25 s; Tally answers
  * well before that, so the phone hears "no answer" instead of a cut line. */
 const SCAN_BUDGET_MS = 21_000;
-/** The Flash model's share, leaving Flash-Lite time to answer after it. */
+/** The first model's share, leaving the second time to answer after it. */
 const FIRST_TRY_MS = 13_000;
 
 type Attempt =
@@ -293,7 +295,7 @@ async function ask(
 }
 
 /** The whole scan, minus authorisation: the caller hands in its own fetch.
- * The Flash model first; when it's busy, slow or confused, Flash-Lite. */
+ * Flash-Lite first; when it's busy, slow or confused, Flash. */
 export async function scanMeal(
   request: ScanRequest,
   provider: ScanProvider | null,
