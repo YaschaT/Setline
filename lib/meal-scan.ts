@@ -141,14 +141,27 @@ function number(value: unknown, max: number) {
   return Math.min(max, Math.max(0, Math.round(parsed * 10) / 10));
 }
 
+type GeminiReply = {
+  candidates?: Array<{ finishReason?: string; content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+  promptFeedback?: { blockReason?: string };
+};
+
+/** The answer's text, without any thinking the model shows along with it. */
+function answerText(raw: unknown) {
+  const parts = (raw as GeminiReply)?.candidates?.[0]?.content?.parts ?? [];
+  return parts.filter((part) => !part.thought).map((part) => part.text ?? "").join("");
+}
+
 /** Gemini's answer, checked: nothing nameless, nothing impossible. */
 export function parseAnswer(raw: unknown): ScanAnswer | null {
-  const text = (raw as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
-    ?.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("");
-  if (!text) return null;
+  const text = answerText(raw);
+  // The object itself, whatever fence or stray line a model puts around it.
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) return null;
   let data: Record<string, unknown>;
   try {
-    data = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g, ""));
+    data = JSON.parse(text.slice(start, end + 1));
   } catch {
     return null;
   }
@@ -228,12 +241,28 @@ export async function scanMeal(
       return { status: 429, body: { error: "SCAN_BUSY", message: "Tally is busy. Try again in a minute." } };
     }
     if (!response.ok) {
+      // Google's own reason goes to the server log: never the key, never the meal.
+      const reason = await response.json().then(
+        (body: { error?: { status?: string; message?: string } }) =>
+          [body?.error?.status, body?.error?.message].filter(Boolean).join(": "),
+        () => "",
+      );
+      console.error(`meal-scan: ${provider.model} answered ${response.status} ${reason.slice(0, 300)}`);
       return { status: 502, body: { error: "SCAN_FAILED", message: `The recogniser answered ${response.status}.` } };
     }
-    const answer = parseAnswer(await response.json());
-    if (!answer) return { status: 502, body: { error: "SCAN_UNREADABLE", message: "The answer couldn't be read." } };
+    const raw = await response.json();
+    const answer = parseAnswer(raw);
+    if (!answer) {
+      const reply = raw as GeminiReply;
+      console.error(
+        `meal-scan: ${provider.model} unreadable, finish ${reply?.candidates?.[0]?.finishReason ?? "none"}, ` +
+          `block ${reply?.promptFeedback?.blockReason ?? "none"}, ${answerText(raw).length} characters`,
+      );
+      return { status: 502, body: { error: "SCAN_UNREADABLE", message: "The answer couldn't be read." } };
+    }
     return { status: 200, body: answer };
-  } catch {
+  } catch (error) {
+    console.error(`meal-scan: ${provider.model} no answer: ${error instanceof Error ? error.name : "error"}`);
     return { status: 504, body: { error: "SCAN_TIMEOUT", message: "No answer in time. Try again." } };
   }
 }

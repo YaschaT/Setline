@@ -107,3 +107,12 @@ test("only Google's free key is used: no key, no scan, whatever else is set", as
   await scan.scanMeal({ text: "dinner" }, provider, fetchImpl);
   assert.match(calls[0].url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.8-flash:generateContent$/);
 });
+
+test("thinking and fences around the answer don't hide it", () => {
+  const json = JSON.stringify({ say: "Eggs!", items: [{ name: "Boiled egg", grams: 100, calories: 155, protein: 13, carbs: 1, fat: 11, confidence: "high" }] });
+  const answer = scan.parseAnswer({
+    candidates: [{ content: { parts: [{ text: "Counting eggs {maybe}", thought: true }, { text: "Here you go:\n```json\n" + json + "\n```" }] } }],
+  });
+  assert.equal(answer.items[0].name, "Boiled egg");
+  assert.equal(scan.parseAnswer({ candidates: [{ content: { parts: [{ text: "no json" }] } }] }), null);
+});
