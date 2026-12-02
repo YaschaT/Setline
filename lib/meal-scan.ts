@@ -6,8 +6,9 @@
  *
  * Gemini Flash does the looking, on Google's free tier: a GEMINI_API_KEY
  * from a project with no billing account, so Google has nothing to charge.
- * When the free allowance runs out Google answers 429 and Tally says it's
- * busy. There is deliberately no other route, paid or "free with a card".
+ * When Flash is overloaded or slow, Flash-Lite (free too) answers instead;
+ * when both are out of free allowance, Tally says it's busy. There is
+ * deliberately no other route, paid or "free with a card".
  * The phone only ever talks to this server.
  */
 
@@ -101,17 +102,30 @@ export function modelName(env: Record<string, string | undefined> = process.env)
   return env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
 }
 
+/** Also free, lighter and much quicker: asked when the Flash model is too
+ * busy or too slow. Each model has its own free allowance. */
+export const FALLBACK_MODEL = "gemini-3.5-flash-lite";
+
+/** How hard a model thinks before answering. Flash defaults to "medium",
+ * which is slow; "low" is its lowest. Flash-Lite already thinks minimally,
+ * and a model not listed here keeps its own default. */
+const THINKING: Record<string, string> = { "gemini-3.8-flash": "low", "gemini-3.6-flash": "minimal" };
+
 /** How the scan reaches the model; nil when it can't. */
-export type ScanProvider = { kind: "google"; apiKey: string; model: string };
+export type ScanProvider = { kind: "google"; apiKey: string; model: string; fallback?: string };
 
 /** Google directly with the free key, or nothing. */
 export function providerFor(env: Record<string, string | undefined>): ScanProvider | null {
   const apiKey = env.GEMINI_API_KEY?.trim();
-  return apiKey ? { kind: "google", apiKey, model: modelName(env) } : null;
+  if (!apiKey) return null;
+  const model = modelName(env);
+  return model === FALLBACK_MODEL
+    ? { kind: "google", apiKey, model }
+    : { kind: "google", apiKey, model, fallback: FALLBACK_MODEL };
 }
 
 /** The request Gemini gets: the photo first, then what was said. */
-export function geminiBody(request: ScanRequest) {
+export function geminiBody(request: ScanRequest, model?: string) {
   const parts: Array<Record<string, unknown>> = [];
   if (request.image) parts.push({ inline_data: { mime_type: "image/jpeg", data: request.image } });
 
@@ -131,6 +145,7 @@ export function geminiBody(request: ScanRequest) {
       temperature: 0.2,
       responseMimeType: "application/json",
       responseSchema: RESPONSE_SCHEMA,
+      ...(model && THINKING[model] ? { thinkingConfig: { thinkingLevel: THINKING[model] } } : {}),
     },
   };
 }
@@ -218,7 +233,67 @@ export function validRequest(body: unknown): ScanRequest | null {
   return { image, text, turns, plate };
 }
 
-/** The whole scan, minus authorisation: the caller hands in its own fetch. */
+/** Vercel stops an edge function that hasn't answered in 25 s; Tally answers
+ * well before that, so the phone hears "no answer" instead of a cut line. */
+const SCAN_BUDGET_MS = 21_000;
+/** The Flash model's share, leaving Flash-Lite time to answer after it. */
+const FIRST_TRY_MS = 13_000;
+
+type Attempt =
+  | { kind: "answer"; answer: ScanAnswer }
+  | { kind: "busy" } // 429 or 503: out of free allowance or overloaded
+  | { kind: "timeout" }
+  | { kind: "failed"; status: number }
+  | { kind: "unreadable" };
+
+async function ask(
+  request: ScanRequest,
+  apiKey: string,
+  model: string,
+  timeoutMs: number,
+  fetchImpl: typeof fetch,
+): Promise<Attempt> {
+  try {
+    const response = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify(geminiBody(request, model)),
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+    );
+    if (!response.ok) {
+      // Google's own reason goes to the server log: never the key, never the meal.
+      const reason = await response.json().then(
+        (body: { error?: { status?: string; message?: string } }) =>
+          [body?.error?.status, body?.error?.message].filter(Boolean).join(": "),
+        () => "",
+      );
+      console.error(`meal-scan: ${model} answered ${response.status} ${reason.slice(0, 300)}`);
+      return response.status === 429 || response.status === 503
+        ? { kind: "busy" }
+        : { kind: "failed", status: response.status };
+    }
+    const raw = await response.json();
+    const answer = parseAnswer(raw);
+    if (!answer) {
+      const reply = raw as GeminiReply;
+      console.error(
+        `meal-scan: ${model} unreadable, finish ${reply?.candidates?.[0]?.finishReason ?? "none"}, ` +
+          `block ${reply?.promptFeedback?.blockReason ?? "none"}, ${answerText(raw).length} characters`,
+      );
+      return { kind: "unreadable" };
+    }
+    return { kind: "answer", answer };
+  } catch (error) {
+    console.error(`meal-scan: ${model} no answer in ${timeoutMs} ms: ${error instanceof Error ? error.name : "error"}`);
+    return { kind: "timeout" };
+  }
+}
+
+/** The whole scan, minus authorisation: the caller hands in its own fetch.
+ * The Flash model first; when it's busy, slow or confused, Flash-Lite. */
 export async function scanMeal(
   request: ScanRequest,
   provider: ScanProvider | null,
@@ -227,42 +302,24 @@ export async function scanMeal(
   if (!provider) {
     return { status: 503, body: { error: "SCAN_NOT_CONFIGURED", message: "Photo recognition isn't set up yet." } };
   }
-  try {
-    const response = await fetchImpl(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": provider.apiKey },
-        body: JSON.stringify(geminiBody(request)),
-        signal: AbortSignal.timeout(25_000),
-      },
-    );
-    if (response.status === 429) {
+  const deadline = Date.now() + SCAN_BUDGET_MS;
+  const models = provider.fallback ? [provider.model, provider.fallback] : [provider.model];
+  let last: Attempt = { kind: "timeout" };
+  for (const [index, model] of models.entries()) {
+    const left = deadline - Date.now();
+    if (left < 2_000) break;
+    const isLast = index === models.length - 1;
+    last = await ask(request, provider.apiKey, model, isLast ? left : Math.min(FIRST_TRY_MS, left), fetchImpl);
+    if (last.kind === "answer") return { status: 200, body: last.answer };
+  }
+  switch (last.kind) {
+    case "busy":
       return { status: 429, body: { error: "SCAN_BUSY", message: "Tally is busy. Try again in a minute." } };
-    }
-    if (!response.ok) {
-      // Google's own reason goes to the server log: never the key, never the meal.
-      const reason = await response.json().then(
-        (body: { error?: { status?: string; message?: string } }) =>
-          [body?.error?.status, body?.error?.message].filter(Boolean).join(": "),
-        () => "",
-      );
-      console.error(`meal-scan: ${provider.model} answered ${response.status} ${reason.slice(0, 300)}`);
-      return { status: 502, body: { error: "SCAN_FAILED", message: `The recogniser answered ${response.status}.` } };
-    }
-    const raw = await response.json();
-    const answer = parseAnswer(raw);
-    if (!answer) {
-      const reply = raw as GeminiReply;
-      console.error(
-        `meal-scan: ${provider.model} unreadable, finish ${reply?.candidates?.[0]?.finishReason ?? "none"}, ` +
-          `block ${reply?.promptFeedback?.blockReason ?? "none"}, ${answerText(raw).length} characters`,
-      );
+    case "failed":
+      return { status: 502, body: { error: "SCAN_FAILED", message: `The recogniser answered ${last.status}.` } };
+    case "unreadable":
       return { status: 502, body: { error: "SCAN_UNREADABLE", message: "The answer couldn't be read." } };
-    }
-    return { status: 200, body: answer };
-  } catch (error) {
-    console.error(`meal-scan: ${provider.model} no answer: ${error instanceof Error ? error.name : "error"}`);
-    return { status: 504, body: { error: "SCAN_TIMEOUT", message: "No answer in time. Try again." } };
+    default:
+      return { status: 504, body: { error: "SCAN_TIMEOUT", message: "No answer in time. Try again." } };
   }
 }

@@ -6,7 +6,7 @@ export const config = { runtime: "edge" };
 
 /**
  * The meal photo scan, for whichever client is asking. Signed-in only: the
- * model is paid from the project's monthly credit, which everyone shares.
+ * free Gemini allowance is one daily pool that everyone shares.
  */
 export default async function handler(request: Request) {
   if (request.method !== "POST") return json({ error: "METHOD_NOT_ALLOWED", message: "POST a photo." }, 405);

@@ -21,18 +21,26 @@ after(async () => {
 
 const scan = await vite.ssrLoadModule("/lib/meal-scan.ts");
 
-function gemini(answer, status = 200) {
+/** A pretend Gemini; `statuses` answers each call in turn, the last one repeating. */
+function gemini(answer, ...statuses) {
+  if (statuses.length === 0) statuses = [200];
   const calls = [];
   const fetchImpl = async (url, init) => {
+    const status = statuses[Math.min(calls.length, statuses.length - 1)];
     calls.push({ url, init });
     return {
       ok: status >= 200 && status < 300,
       status,
-      json: async () => ({ candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }),
+      json: async () =>
+        status >= 200 && status < 300
+          ? { candidates: [{ content: { parts: [{ text: JSON.stringify(answer) }] } }] }
+          : { error: { status: "UNAVAILABLE", message: "This model is currently experiencing high demand." } },
     };
   };
   return { fetchImpl, calls };
 }
+
+const modelOf = (call) => call.url.match(/models\/([^:]+):/)[1];
 
 const stoofvlees = {
   say: "Stoofvlees with fries and mayo, a Belgian classic!",
@@ -88,6 +96,63 @@ test("the free tier running out reads as busy", async () => {
   assert.equal(outcome.status, 429);
 });
 
+test("Flash busy, Flash-Lite answers; both busy, Tally is busy", async () => {
+  const provider = scan.providerFor({ GEMINI_API_KEY: "k" });
+  const once = gemini(stoofvlees, 503, 200);
+  const outcome = await scan.scanMeal({ text: "stoofvlees" }, provider, once.fetchImpl);
+  assert.equal(outcome.status, 200);
+  assert.deepEqual(once.calls.map(modelOf), ["gemini-3.8-flash", "gemini-3.5-flash-lite"]);
+
+  const both = gemini(stoofvlees, 503, 429);
+  assert.equal((await scan.scanMeal({ text: "stoofvlees" }, provider, both.fetchImpl)).status, 429);
+  assert.equal(both.calls.length, 2);
+
+  const fine = gemini(stoofvlees);
+  await scan.scanMeal({ text: "stoofvlees" }, provider, fine.fetchImpl);
+  assert.equal(fine.calls.length, 1, "a good first answer is the only call");
+});
+
+test("Flash thinks low, Flash-Lite keeps its own minimal default", () => {
+  assert.deepEqual(scan.geminiBody({ text: "x" }, "gemini-3.8-flash").generationConfig.thinkingConfig, { thinkingLevel: "low" });
+  assert.equal(scan.geminiBody({ text: "x" }, "gemini-3.5-flash-lite").generationConfig.thinkingConfig, undefined);
+  assert.equal(scan.geminiBody({ text: "x" }).generationConfig.thinkingConfig, undefined);
+});
+
+test("a Flash that never answers leaves Flash-Lite time, all within Vercel's 25 s", async () => {
+  const timeouts = [];
+  const calls = [];
+  const fetchImpl = (url, init) => {
+    calls.push(url);
+    if (calls.length === 1) {
+      // Hangs until its own deadline, as a stuck model would; the clock moves on by that much.
+      return new Promise((_, reject) =>
+        init.signal.addEventListener("abort", () => {
+          skipped += timeouts[0];
+          reject(init.signal.reason);
+        }),
+      );
+    }
+    return gemini(stoofvlees).fetchImpl(url, init);
+  };
+  let skipped = 0;
+  const realTimeout = AbortSignal.timeout;
+  const realNow = Date.now;
+  AbortSignal.timeout = (ms) => {
+    timeouts.push(ms);
+    return realTimeout.call(AbortSignal, 20);
+  };
+  Date.now = () => realNow() + skipped;
+  try {
+    const outcome = await scan.scanMeal({ text: "x" }, scan.providerFor({ GEMINI_API_KEY: "k" }), fetchImpl);
+    assert.equal(outcome.status, 200);
+  } finally {
+    AbortSignal.timeout = realTimeout;
+    Date.now = realNow;
+  }
+  assert.equal(timeouts[0], 13_000);
+  assert.ok(timeouts[1] > 7_000 && timeouts[0] + timeouts[1] <= 21_000, `budget ${timeouts}`);
+});
+
 test("a request needs a photo or words", () => {
   assert.equal(scan.validRequest({}), null);
   assert.equal(scan.validRequest({ text: " " }), null);
@@ -97,8 +162,12 @@ test("a request needs a photo or words", () => {
 
 test("only Google's free key is used: no key, no scan, whatever else is set", async () => {
   const provider = scan.providerFor({ GEMINI_API_KEY: " g " });
-  assert.deepEqual(provider, { kind: "google", apiKey: "g", model: "gemini-3.8-flash" });
-  assert.equal(scan.providerFor({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.5-flash-lite" }).model, "gemini-3.5-flash-lite");
+  assert.deepEqual(provider, { kind: "google", apiKey: "g", model: "gemini-3.8-flash", fallback: "gemini-3.5-flash-lite" });
+  assert.deepEqual(scan.providerFor({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.5-flash-lite" }), {
+    kind: "google",
+    apiKey: "g",
+    model: "gemini-3.5-flash-lite",
+  });
   assert.equal(scan.providerFor({}), null);
   assert.equal(scan.providerFor({ GEMINI_API_KEY: "  " }), null);
   assert.equal(scan.providerFor({ AI_GATEWAY_API_KEY: "a", VERCEL_OIDC_TOKEN: "o" }), null);
