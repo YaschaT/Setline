@@ -72,9 +72,28 @@ public enum JSONValue: Codable, Hashable, Sendable {
         case .number(let value): return value
         // The web app writes weights and reps as strings ("47.5", "8"); a
         // number is only ever what the JSON already held.
-        case .string(let value): return Decimal(string: value.replacingOccurrences(of: ",", with: "."))
+        case .string(let value): return Self.wholeNumber(value) ?? Decimal(string: value.replacingOccurrences(of: ",", with: "."))
         default: return nil
         }
+    }
+
+    /// "8", "80", "-5": most stored reps and weights, read without the
+    /// general parser, which costs microseconds a value on every read.
+    private static func wholeNumber(_ text: String) -> Decimal? {
+        var magnitude = 0
+        var negative = false
+        var count = 0
+        for byte in text.utf8 {
+            if byte == UInt8(ascii: "-"), count == 0, !negative {
+                negative = true
+                continue
+            }
+            guard (48...57).contains(byte), count < 18 else { return nil }
+            magnitude = magnitude * 10 + Int(byte - 48)
+            count += 1
+        }
+        guard count > 0 else { return nil }
+        return Decimal(negative ? -magnitude : magnitude)
     }
 
     public var intValue: Int? {

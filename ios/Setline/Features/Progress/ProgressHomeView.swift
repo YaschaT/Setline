@@ -867,7 +867,7 @@ struct ProgressHomeView: View {
         let medals = best.values.sorted { ($0.place, $0.name) < ($1.place, $1.name) }
         let streak = app.streak
         let badges = Milestones.reached(
-            in: Milestones.make(sessions: app.sessions, bestStreak: streak.best),
+            in: app.milestones,
             since: weekStart
         )
         // Two steps of one ladder reached in the same week are one piece of

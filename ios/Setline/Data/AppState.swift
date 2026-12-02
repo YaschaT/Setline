@@ -471,7 +471,9 @@ final class AppState {
                 apply(shown)
                 let now = Date()
                 lastSyncedAt = now
-                store?.markSynced(shown, pending: pendingChanges, at: now, for: session.email)
+                // What `apply` kept: the very state already stored when the
+                // sync brought nothing new, which the store need not encode.
+                store?.markSynced(state ?? shown, pending: pendingChanges, at: now, for: session.email)
                 sync = .synced(now)
                 // The account has been read: what this phone kept on its own can join it.
                 await moveDeviceValuesToAccount()
@@ -494,11 +496,29 @@ final class AppState {
     }
 
     private func apply(_ next: LegacyState?) {
+        let previous = state
+        // A sync that brought nothing new hands back what is already shown.
+        // Taking it anyway re-read every list and redrew every screen a
+        // second time after each logged set or meal.
+        if let previous, let next, previous.raw == next.raw { return }
         state = next
+        // `revision` tells the summaries (progress, streak, reminders) to read
+        // the account again. The open workout is kept after every set and is
+        // none of theirs, so it alone does not make them all recompute.
+        if let previous, let next, Self.onlyOpenWorkoutDiffers(previous, next) {
+            activeSession = LegacyAdapter.activeSession(from: next)
+            return
+        }
         revision &+= 1
         guard let next else { return }
+        // The two lists that grow with every workout and every meal are read
+        // again only when their own key changed: a logged meal leaves the
+        // sessions alone, and a logged set the food.
+        func changed(_ key: String) -> Bool { previous == nil || previous?[key] != next[key] }
         plan = LegacyAdapter.plan(from: next)
-        sessions = LegacyAdapter.sessions(from: next).sorted { $0.date > $1.date }
+        if changed("sessions") {
+            sessions = LegacyAdapter.sessions(from: next).sorted { $0.date > $1.date }
+        }
         scheduleOverrides = LegacyAdapter.scheduleOverrides(from: next)
         activeSession = LegacyAdapter.activeSession(from: next)
         hiddenWarmups = LegacyAdapter.hiddenWarmups(from: next)
@@ -507,7 +527,9 @@ final class AppState {
         programReplacements = LegacyAdapter.programReplacements(from: next)
         customExercises = LegacyAdapter.customExercises(from: next)
         customWorkouts = LegacyAdapter.customWorkouts(from: next)
-        nutritionEntries = LegacyAdapter.nutritionEntries(from: next)
+        if changed("nutritionEntries") {
+            nutritionEntries = LegacyAdapter.nutritionEntries(from: next)
+        }
         targets = LegacyAdapter.targets(from: next)
         plateInventory = LegacyAdapter.plateInventory(from: next)
         experience = LegacyAdapter.experience(from: next)
@@ -517,6 +539,14 @@ final class AppState {
         // screens that read this phone's copy.
         GoalPreference.mirror(next[LegacyAdapter.weightGoalKey])
         BodyProfilePreference.mirror(next[LegacyAdapter.bodyProfileKey])
+    }
+
+    private static func onlyOpenWorkoutDiffers(_ lhs: LegacyState, _ rhs: LegacyState) -> Bool {
+        var left = lhs.raw
+        var right = rhs.raw
+        left[LegacyAdapter.activeSessionKey] = nil
+        right[LegacyAdapter.activeSessionKey] = nil
+        return left == right
     }
 
     /// Rewrites the plan wherever a permanent replacement reaches it.
@@ -872,7 +902,34 @@ final class AppState {
 
     /// Weeks in a row with as many workouts as the plan asked for.
     var streak: TrainingStreak {
-        TrainingStreak.make(sessions: sessions, plan: schedulePlan, overrides: scheduleOverrides)
+        let key = summaryKey
+        if let memo = streakMemo, memo.key == key { return memo.value }
+        let value = TrainingStreak.make(sessions: sessions, plan: schedulePlan, overrides: scheduleOverrides)
+        streakMemo = (key, value)
+        return value
+    }
+
+    /// Every badge, earned or not, as Training, Friends and the finish screen
+    /// read them.
+    var milestones: [Milestone] {
+        let key = summaryKey
+        if let memo = milestonesMemo, memo.key == key { return memo.value }
+        let value = Milestones.make(sessions: sessions, bestStreak: streak.best)
+        milestonesMemo = (key, value)
+        return value
+    }
+
+    // The streak and the badges go through every session, and Training reads
+    // them several times a redraw: the week card, the avatar's ring, the badge
+    // goal. With a long history that was a tenth of a second each time the
+    // screen moved, and the open workout redraws it after every set. They
+    // change only with the account (`revision`, which reading here also
+    // observes) or the date, so they are worked out once for each.
+    @ObservationIgnored private var streakMemo: (key: String, value: TrainingStreak)?
+    @ObservationIgnored private var milestonesMemo: (key: String, value: [Milestone])?
+
+    private var summaryKey: String {
+        "\(revision)|\(session?.userID ?? "")|\(Schedule.dateKey(Date()))"
     }
 
     /// The streak as it will stand once a workout on `date` is saved: what

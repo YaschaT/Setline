@@ -32,6 +32,7 @@ import { StateMerge } from "../core/Sync/StateMerge";
 import { StateSync } from "../core/Sync/StateSync";
 import { TrainingSession_adding, type SetCorrection, type SetRemoval, type SetAddition } from "../core/Sync/SetCorrection";
 import { TrainingStreak } from "../core/Progress/TrainingStreak";
+import { Milestones, type Milestone } from "../core/Progress/Milestones";
 import { WeighIn } from "../core/Progress/WeighIn";
 import { NumberDisplay } from "../core/Engine/NumberDisplay";
 import { Agenda, type AgendaDay } from "../core/Engine/Agenda";
@@ -604,7 +605,8 @@ export class AppState {
           this.apply(shown);
           const now = new Date();
           this.lastSyncedAt = now;
-          this.store?.markSynced(shown, this.encodePending(), now, session.email);
+          // What `apply` kept: the very state already stored when the sync brought nothing new.
+          this.store?.markSynced(this.state ?? shown, this.encodePending(), now, session.email);
           this.sync = { kind: "synced", value: now };
           this.changed();
           // The account has been read: what this device kept on its own can join it.
@@ -634,11 +636,28 @@ export class AppState {
   }
 
   private apply(next: LegacyState | undefined): void {
+    const previous = this.state;
+    // A sync that brought nothing new hands back what is already shown.
+    // Taking it anyway re-read every list a second time after each logged
+    // set or meal.
+    if (previous && next && deepEqual(previous.raw, next.raw)) return;
     this.state = next;
+    // `revision` tells the summaries (progress, streak, reminders) to read the
+    // account again. The open workout is kept after every set and is none of
+    // theirs, so it alone does not make them all recompute.
+    if (previous && next && AppState.onlyOpenWorkoutDiffers(previous, next)) {
+      this.activeSession = LegacyAdapter.activeSession({ from: next });
+      return;
+    }
     this.revision += 1;
     if (!next) return;
+    // The two lists that grow with every workout and every meal are read
+    // again only when their own key changed.
+    const changed = (key: string) => !previous || !deepEqual(LegacyState.get(previous, key), LegacyState.get(next, key));
     this.plan = LegacyAdapter.plan({ from: next });
-    this.sessions = [...LegacyAdapter.sessions({ from: next })].sort((a, b) => b.date.getTime() - a.date.getTime());
+    if (changed("sessions")) {
+      this.sessions = [...LegacyAdapter.sessions({ from: next })].sort((a, b) => b.date.getTime() - a.date.getTime());
+    }
     this.scheduleOverrides = LegacyAdapter.scheduleOverrides({ from: next });
     this.activeSession = LegacyAdapter.activeSession({ from: next });
     this.hiddenWarmups = LegacyAdapter.hiddenWarmups({ from: next });
@@ -647,7 +666,9 @@ export class AppState {
     this.programReplacements = LegacyAdapter.programReplacements({ from: next });
     this.customExercises = LegacyAdapter.customExercises({ from: next });
     this.customWorkouts = LegacyAdapter.customWorkouts({ from: next });
-    this.nutritionEntries = LegacyAdapter.nutritionEntries({ from: next });
+    if (changed("nutritionEntries")) {
+      this.nutritionEntries = LegacyAdapter.nutritionEntries({ from: next });
+    }
     this.targets = LegacyAdapter.targets({ from: next });
     this.plateInventory = LegacyAdapter.plateInventory({ from: next });
     this.experience = LegacyAdapter.experience({ from: next });
@@ -655,6 +676,12 @@ export class AppState {
     this.plan = this.applyReplacements(this.plan);
     // The goal and the body profile, as the account has them, for the screens that read this device's copy.
     for (const [key, helper] of AccountValues.helpers) helper.mirror(LegacyState.get(next, key));
+  }
+
+  private static onlyOpenWorkoutDiffers(lhs: LegacyState, rhs: LegacyState): boolean {
+    const { [LegacyAdapter.activeSessionKey]: _left, ...left } = lhs.raw;
+    const { [LegacyAdapter.activeSessionKey]: _right, ...right } = rhs.raw;
+    return deepEqual(left, right);
   }
 
   /** Rewrites the plan wherever a permanent replacement reaches it, on read. */
@@ -972,7 +999,30 @@ export class AppState {
 
   /** Weeks in a row with as many workouts as the plan asked for. */
   get streak(): TrainingStreak {
-    return TrainingStreak.make({ sessions: this.sessions, plan: this.schedulePlan, overrides: this.scheduleOverrides });
+    const key = this.summaryKey;
+    if (this.streakMemo?.key === key) return this.streakMemo.value;
+    const value = TrainingStreak.make({ sessions: this.sessions, plan: this.schedulePlan, overrides: this.scheduleOverrides });
+    this.streakMemo = { key, value };
+    return value;
+  }
+
+  /** Every badge, earned or not, as Training, Friends and the finish screen read them. */
+  get milestones(): Milestone[] {
+    const key = this.summaryKey;
+    if (this.milestonesMemo?.key === key) return this.milestonesMemo.value;
+    const value = Milestones.make({ sessions: this.sessions, bestStreak: this.streak.best });
+    this.milestonesMemo = { key, value };
+    return value;
+  }
+
+  // The streak and the badges go through every session, and Training reads
+  // them several times a render. They change only with the account
+  // (`revision`) or the date, so they are worked out once for each.
+  private streakMemo: { key: string; value: TrainingStreak } | undefined;
+  private milestonesMemo: { key: string; value: Milestone[] } | undefined;
+
+  private get summaryKey(): string {
+    return `${this.revision}|${this.session?.userID ?? ""}|${Schedule.dateKey(new Date())}`;
   }
 
   /** `streak(adding:day:)`: the streak once a workout on `date` is saved. */

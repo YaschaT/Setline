@@ -99,6 +99,9 @@ export class LocalStore {
   unrecordedWork(email: string): { state: LegacyState; savedAt: Date } | undefined {
     const row = this.row(email);
     if (!row) return undefined;
+    // Asked on every sync, and almost always the answer is no: decide that
+    // from the flags before reading the whole blob.
+    if (row.recoverySince === undefined && (!row.hasPendingChanges || row.pendingChanges !== undefined)) return undefined;
     let state: LegacyState;
     try {
       state = LegacyState.fromData(row.blob);
@@ -106,7 +109,6 @@ export class LocalStore {
       return undefined;
     }
     if (row.recoverySince !== undefined) return { state, savedAt: new Date(row.recoverySince) };
-    if (!row.hasPendingChanges || row.pendingChanges !== undefined) return undefined;
     this.persist({ ...row, recoverySince: row.updatedAt });
     return { state, savedAt: new Date(row.updatedAt) };
   }

@@ -114,7 +114,7 @@ struct FriendsView: View {
 
     /// Your own profile, one tap from the top: streak and badges at a glance.
     private var myProfileRow: some View {
-        let earned = (Milestones.make(sessions: app.sessions, bestStreak: app.streak.best) + app.habitMilestones()).filter(\.isReached).count
+        let earned = (app.milestones + app.habitMilestones()).filter(\.isReached).count
         return Button { showsMyProfile = true } label: {
             HStack(spacing: SL.Space.s3) {
                 SLAvatar(photo: app.profilePhoto, initial: app.avatarInitial, size: 44)

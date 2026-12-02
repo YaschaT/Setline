@@ -52,7 +52,7 @@ enum Alerts {
     static func wins(_ app: AppState, now: Date = Date()) -> [Win] {
         let weekStart = Schedule.mondayFirstWeek(containing: now).first.map { Calendar.current.startOfDay(for: $0) } ?? now
         var list: [Win] = []
-        let badges = Milestones.reached(in: Milestones.make(sessions: app.sessions, bestStreak: app.streak.best) + app.habitMilestones(),
+        let badges = Milestones.reached(in: app.milestones + app.habitMilestones(),
                                         since: weekStart)
         // Two steps of one ladder in a week are one piece of news: the higher.
         var top: [Milestone.Kind: Milestone] = [:]

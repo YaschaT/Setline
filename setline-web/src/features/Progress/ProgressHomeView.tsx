@@ -177,7 +177,7 @@ export function ProgressHomeView({ onAccount = () => {} }: { onAccount?: () => v
     }
     const medals = [...best.values()].sort((a, b) => compare([a.place, a.name], [b.place, b.name]));
     const streak = app.streak;
-    const badges = Milestones.reached({ in: Milestones.make({ sessions: app.sessions, bestStreak: streak.best }), since: weekStart });
+    const badges = Milestones.reached({ in: app.milestones, since: weekStart });
     // Two steps of one ladder reached in the same week are one piece of news: the higher.
     const topBadge = new Map<Milestone_Kind, Milestone>();
     for (const badge of badges) {

@@ -35,7 +35,7 @@ struct SessionCompleteView: View {
     private var newMilestones: [Milestone] {
         let pending = runner.finishedSession(existing: nil)
         let best = app.streak(adding: runner.startedAt, day: runner.day).best
-        let before = Set(Milestones.make(sessions: app.sessions, bestStreak: app.streak.best).filter(\.isReached).map(\.id))
+        let before = Set(app.milestones.filter(\.isReached).map(\.id))
         return Milestones.make(sessions: app.sessions + [pending], bestStreak: best)
             .filter { $0.isReached && !before.contains($0.id) }
     }

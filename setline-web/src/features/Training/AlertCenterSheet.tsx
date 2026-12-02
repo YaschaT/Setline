@@ -99,7 +99,7 @@ export const Alerts = {
     const weekStart = first !== undefined ? startOfDay(first) : now;
     const list: Alerts_Win[] = [];
     const badges = Milestones.reached({
-      in: [...Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best }), ...habitMilestones(app)],
+      in: [...app.milestones, ...habitMilestones(app)],
       since: weekStart,
     });
     // Two steps of one ladder in a week are one piece of news: the higher.

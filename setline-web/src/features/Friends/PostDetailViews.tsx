@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { TogetherSection } from "./TrainedTogetherViews";
 import { Medals, LiftMedal_Place } from "../../core/Progress/Medals";
-import { Milestones, Milestone } from "../../core/Progress/Milestones";
+import { Milestone } from "../../core/Progress/Milestones";
 import { trimmingWhitespacesAndNewlines } from "../../core/Support/nutrition";
 import { ConfirmationDialog, FullScreenCover, HStack, Menu, ScrollView, Spacer, Text, VStack, type MenuEntry } from "../../design/swiftui";
 import { SL, slFont, slListCard, slNumerals } from "../../design/tokens";
@@ -450,7 +450,7 @@ export function FriendProfileView({ userID, onClose }: { userID: string; onClose
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [posts.length]);
 
-  const reachedBadges = Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best }).filter(Milestone.isReached);
+  const reachedBadges = app.milestones.filter(Milestone.isReached);
 
   const friendButton = (() => {
     if (isFriend) {
@@ -622,7 +622,7 @@ export function FriendProfileView({ userID, onClose }: { userID: string; onClose
    */
   const badges = (() => {
     if (!isMe) return null;
-    const all = [...Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best }), ...habitMilestones(app)];
+    const all = [...app.milestones, ...habitMilestones(app)];
     const earned = all.filter(Milestone.isReached);
     const nextByKind = new Map<string, Milestone>();
     for (const m of all.filter((m) => !Milestone.isReached(m))) {

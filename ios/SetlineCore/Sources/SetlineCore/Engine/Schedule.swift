@@ -13,13 +13,17 @@ public enum Schedule {
         0: "rest", 1: "push", 2: "pull", 3: "legs", 4: "rest", 5: "lower", 6: "upper",
     ]
 
+    /// What a `yyyy-MM-dd` `DateFormatter` in `calendar` writes, from the
+    /// calendar's own components: this runs for every entry on every read,
+    /// and a formatter per call was most of what drawing a day cost.
     public static func dateKey(_ date: Date, calendar: Calendar = .current) -> String {
-        let formatter = DateFormatter()
-        formatter.calendar = calendar
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = "yyyy-MM-dd"
-        return formatter.string(from: date)
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return padded(parts.year ?? 0, to: 4) + "-" + padded(parts.month ?? 0, to: 2) + "-" + padded(parts.day ?? 0, to: 2)
+    }
+
+    private static func padded(_ value: Int, to width: Int) -> String {
+        let digits = String(value)
+        return digits.count >= width ? digits : String(repeating: "0", count: width - digits.count) + digits
     }
 
     /// "2026-10-11" back to the start of that day.
@@ -93,10 +97,9 @@ public enum Schedule {
         "\(programKey(mode: mode, sciencePlanID: sciencePlanID)):\(dateKey(date, calendar: calendar))"
     }
 
+    /// "Mo", "Tu" … as an `en_US` `EEEEEE` formatter writes them.
     public static func weekdayLabel(_ date: Date) -> String {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.dateFormat = "EEEEEE"
-        return formatter.string(from: date).replacingOccurrences(of: ".", with: "")
+        let weekday = Calendar(identifier: .gregorian).component(.weekday, from: date)
+        return ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"][weekday - 1]
     }
 }

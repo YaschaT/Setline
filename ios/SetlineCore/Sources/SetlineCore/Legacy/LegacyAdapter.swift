@@ -324,7 +324,7 @@ public enum LegacyAdapter {
 
     public static func activeSession(from state: LegacyState) -> ActiveSessionSnapshot? {
         guard let value = state[activeSessionKey], value != .null else { return nil }
-        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        let data = value.jsonText()
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(ActiveSessionSnapshot.self, from: data)
@@ -338,7 +338,7 @@ public enum LegacyAdapter {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(activeSession),
-              let value = try? JSONDecoder().decode(JSONValue.self, from: data)
+              let value = try? JSONValue(jsonText: data)
         else { return }
         state.set(activeSessionKey, to: value)
     }
@@ -424,7 +424,8 @@ public enum LegacyAdapter {
     }
 
     private static func decodeList<T: Decodable>(_ value: JSONValue?) -> [T]? {
-        guard let value, value != .null, let data = try? JSONEncoder().encode(value) else { return nil }
+        guard let value, value != .null else { return nil }
+        let data = value.jsonText()
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode([T].self, from: data)
@@ -435,11 +436,11 @@ public enum LegacyAdapter {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(value) else { return nil }
-        return try? JSONDecoder().decode(JSONValue.self, from: data)
+        return try? JSONValue(jsonText: data)
     }
 
     public static func decodeValue<T: Decodable>(_ value: JSONValue) -> T? {
-        guard let data = try? JSONEncoder().encode(value) else { return nil }
+        let data = value.jsonText()
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return try? decoder.decode(T.self, from: data)
@@ -449,7 +450,7 @@ public enum LegacyAdapter {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         guard let data = try? encoder.encode(list),
-              let value = try? JSONDecoder().decode(JSONValue.self, from: data)
+              let value = try? JSONValue(jsonText: data)
         else { return }
         state.set(key, to: value)
     }
@@ -464,26 +465,20 @@ public enum LegacyAdapter {
 
     // MARK: - Dates
 
-    // `ISO8601DateFormatter` is not Sendable, so it is built per call rather
-    // than cached in a static. Import runs once over a few dozen sessions;
-    // the allocation is not worth a lock.
-    private static func formatter(fractionalSeconds: Bool) -> ISO8601DateFormatter {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = fractionalSeconds
-            ? [.withInternetDateTime, .withFractionalSeconds]
-            : [.withInternetDateTime]
-        return formatter
-    }
+    // Every session and every food entry reads a date through here, each
+    // time the state is read. Building an `ISO8601DateFormatter` per call
+    // cost a second on a year of food, so the two are kept, behind a lock
+    // because the class is not Sendable.
+    private static let iso = ISOFormatters()
 
     public static func isoDate(_ string: String) -> Date? {
-        formatter(fractionalSeconds: true).date(from: string)
-            ?? formatter(fractionalSeconds: false).date(from: string)
+        iso.date(from: string)
     }
 
     /// Milliseconds included, matching what the web app writes
     /// (`new Date().toISOString()`).
     public static func isoString(_ date: Date) -> String {
-        formatter(fractionalSeconds: true).string(from: date)
+        iso.string(from: date)
     }
 }
 
@@ -544,5 +539,73 @@ extension JSONValue {
             })
         }
         self = .object(object)
+    }
+}
+
+final class ISOFormatters: @unchecked Sendable {
+    private let lock = NSLock()
+    private let fractional = ISO8601DateFormatter()
+    private let whole = ISO8601DateFormatter()
+
+    init() {
+        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        whole.formatOptions = [.withInternetDateTime]
+    }
+
+    func date(from string: String) -> Date? {
+        if let date = Self.utcDate(string) { return date }
+        return lock.withLock { fractional.date(from: string) ?? whole.date(from: string) }
+    }
+
+    /// `2026-10-11T08:30:00Z` and `2026-10-11T08:30:00.250Z`, the two shapes
+    /// both apps write, read by hand: the formatter takes about 0.1 ms a
+    /// date, and a year of food is thousands of them on every read. The
+    /// result is bit for bit what the formatter returns (whole milliseconds
+    /// over 1000); anything else goes to the formatter.
+    static func utcDate(_ string: String) -> Date? {
+        var utf8 = string.utf8.makeIterator()
+        func digits(_ count: Int) -> Int? {
+            var value = 0
+            for _ in 0..<count {
+                guard let byte = utf8.next(), (48...57).contains(byte) else { return nil }
+                value = value * 10 + Int(byte - 48)
+            }
+            return value
+        }
+        func expect(_ ascii: Unicode.Scalar) -> Bool { utf8.next() == UInt8(ascii: ascii) }
+
+        guard let year = digits(4), expect("-"), let month = digits(2), expect("-"), let day = digits(2),
+              expect("T"), let hour = digits(2), expect(":"), let minute = digits(2), expect(":"), let second = digits(2),
+              (1...12).contains(month), hour < 24, minute < 60, second < 60
+        else { return nil }
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+        let monthLength = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1]
+        guard (1...monthLength).contains(day) else { return nil }
+        var millis = 0
+        switch utf8.next() {
+        case UInt8(ascii: "Z"):
+            break
+        case UInt8(ascii: "."):
+            guard let fraction = digits(3), expect("Z") else { return nil }
+            millis = fraction
+        default:
+            return nil
+        }
+        guard utf8.next() == nil else { return nil }
+
+        // Days since 1970-01-01 in the proleptic Gregorian calendar.
+        let shifted = month <= 2 ? year - 1 : year
+        let era = shifted / 400
+        let yearOfEra = shifted - era * 400
+        let dayOfYear = (153 * ((month + 9) % 12) + 2) / 5 + day - 1
+        let dayOfEra = yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear
+        let days = era * 146_097 + dayOfEra - 719_468
+
+        let epochMillis = ((days * 86_400 + hour * 3_600 + minute * 60 + second) * 1_000) + millis
+        return Date(timeIntervalSince1970: Double(epochMillis) / 1_000)
+    }
+
+    func string(from date: Date) -> String {
+        lock.withLock { fractional.string(from: date) }
     }
 }

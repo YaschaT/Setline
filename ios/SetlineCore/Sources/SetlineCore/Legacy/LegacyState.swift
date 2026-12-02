@@ -13,7 +13,7 @@ public struct LegacyState: Sendable {
     public init(raw: [String: JSONValue]) { self.raw = raw }
 
     public init(data: Data) throws {
-        let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+        let decoded = try JSONValue(jsonText: data)
         guard let object = decoded.objectValue else {
             throw LegacyStateError.notAnObject
         }
@@ -24,16 +24,16 @@ public struct LegacyState: Sendable {
     /// (`PRIVATE-DATA/yascha-training-backup.json`), which wraps it under
     /// `state` alongside `photos` and export metadata.
     public static func fromExportOrState(data: Data) throws -> LegacyState {
-        let decoded = try JSONDecoder().decode(JSONValue.self, from: data)
+        let decoded = try JSONValue(jsonText: data)
         guard let object = decoded.objectValue else { throw LegacyStateError.notAnObject }
         if let nested = object["state"]?.objectValue { return LegacyState(raw: nested) }
         return LegacyState(raw: object)
     }
 
+    /// The same bytes `JSONEncoder` with `.sortedKeys` wrote, written
+    /// directly (`JSONText`).
     public func encoded() throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys]
-        return try encoder.encode(JSONValue.object(raw))
+        JSONValue.object(raw).jsonText()
     }
 
     public mutating func set(_ key: String, to value: JSONValue) { raw[key] = value }

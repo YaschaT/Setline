@@ -72,7 +72,7 @@ export function SessionCompleteView(p: {
     const pending = runner.finishedSession({ existing: undefined });
     const best = app.streakAdding({ adding: runner.startedAt, day: runner.day }).best;
     const before = new Set(
-      Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best })
+      app.milestones
         .filter(MilestoneNS.isReached)
         .map((m) => m.id),
     );

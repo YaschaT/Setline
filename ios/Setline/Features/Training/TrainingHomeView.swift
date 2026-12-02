@@ -420,7 +420,7 @@ struct TrainingHomeView: View {
 
     /// Every badge, earned or not, as Training and its sheets read them.
     private var milestones: [Milestone] {
-        Milestones.make(sessions: app.sessions, bestStreak: app.streak.best)
+        app.milestones
     }
 
     /// The avatar's ring in the metal of the best badge earned: what the

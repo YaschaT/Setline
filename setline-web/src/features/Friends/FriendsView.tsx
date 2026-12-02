@@ -14,7 +14,7 @@ import { habitMilestones } from "../Progress/GoalViews";
 import type { TrainingSession } from "../../core/Domain/Model";
 import { LoggedSet } from "../../core/Domain/Model";
 import { Medals, LiftMedal_Place } from "../../core/Progress/Medals";
-import { Milestones, Milestone } from "../../core/Progress/Milestones";
+import { Milestone } from "../../core/Progress/Milestones";
 import { RecordsEngine } from "../../core/Engine/RecordsEngine";
 import { NumberDisplay } from "../../core/Engine/NumberDisplay";
 import { addDays, isSameDay } from "../../core/Support/calendar";
@@ -130,7 +130,7 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
 
   /** Your own profile, one tap from the top: streak and badges at a glance. */
   const myProfileRow = (() => {
-    const earned = [...Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best }), ...habitMilestones(app)].filter(Milestone.isReached).length;
+    const earned = [...app.milestones, ...habitMilestones(app)].filter(Milestone.isReached).length;
     const weeks = app.streak.weeks;
     return (
       <SLPress scale={0.98} onPress={() => setShowsMyProfile(true)} aria-label={`Your profile, ${weeks}-week streak, ${earned} badges`} style={{ alignSelf: "stretch" }}>

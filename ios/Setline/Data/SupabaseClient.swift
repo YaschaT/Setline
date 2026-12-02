@@ -136,27 +136,29 @@ actor SupabaseClient: TokenRefresher {
     // never through `JSONSerialization`: a round trip through `Double` could
     // turn a stored 82.4 into 82.40000000000001 in data iOS does not own.
 
-    private struct StateRow: Decodable {
-        let state: JSONValue
-        let updated_at: String
-    }
+    //
+    // The state is the biggest thing the app reads or writes, so it goes
+    // through `JSONText` rather than `Codable`, which took over a second to
+    // read a year of it.
 
     private struct VersionRow: Decodable {
         let updated_at: String
     }
 
-    private struct StateWrite: Encodable {
-        let user_id: String?
-        let state: JSONValue
-        let updated_at: String
+    private static func stateWrite(_ state: LegacyState, userID: String?, version: String) -> Data {
+        var row: [String: JSONValue] = ["state": .object(state.raw), "updated_at": .string(version)]
+        if let userID { row["user_id"] = .string(userID) }
+        return JSONValue.object(row).jsonText()
     }
 
     /// Reads `public.user_state` and the version it is at.
     func fetchState(session token: Session) async throws -> RemoteState? {
         let path = "/rest/v1/user_state?select=state,updated_at&user_id=eq.\(token.userID)"
         let data = try await send(try makeRequest(path: path, method: "GET", accessToken: token.accessToken), signedIn: true)
-        guard let row = try JSONDecoder().decode([StateRow].self, from: data).first else { return nil }
-        return RemoteState(state: LegacyState(raw: row.state.objectValue ?? [:]), version: row.updated_at)
+        guard let rows = try JSONValue(jsonText: data).arrayValue else { throw Failure.network }
+        guard let row = rows.first else { return nil }
+        guard let version = row["updated_at"]?.stringValue else { throw Failure.network }
+        return RemoteState(state: LegacyState(raw: row["state"]?.objectValue ?? [:]), version: version)
     }
 
     /// Writes only while the row is still at `expectedVersion`. An empty
@@ -165,7 +167,7 @@ actor SupabaseClient: TokenRefresher {
         let path = "/rest/v1/user_state?user_id=eq.\(token.userID)&updated_at=eq.\(Self.queryValue(expectedVersion))&select=updated_at"
         var request = try makeRequest(path: path, method: "PATCH", accessToken: token.accessToken)
         request.setValue("return=representation", forHTTPHeaderField: "Prefer")
-        request.httpBody = try JSONEncoder().encode(StateWrite(user_id: nil, state: .object(state.raw), updated_at: nextVersion))
+        request.httpBody = Self.stateWrite(state, userID: nil, version: nextVersion)
         let data = try await send(request, signedIn: true)
         guard let row = try JSONDecoder().decode([VersionRow].self, from: data).first else { return .conflict }
         return .written(version: row.updated_at)
@@ -175,7 +177,7 @@ actor SupabaseClient: TokenRefresher {
     func insertState(_ state: LegacyState, nextVersion: String, session token: Session) async throws -> WriteOutcome {
         var request = try makeRequest(path: "/rest/v1/user_state?select=updated_at", method: "POST", accessToken: token.accessToken)
         request.setValue("return=representation", forHTTPHeaderField: "Prefer")
-        request.httpBody = try JSONEncoder().encode(StateWrite(user_id: token.userID, state: .object(state.raw), updated_at: nextVersion))
+        request.httpBody = Self.stateWrite(state, userID: token.userID, version: nextVersion)
         do {
             let data = try await send(request, signedIn: true)
             guard let row = try JSONDecoder().decode([VersionRow].self, from: data).first else { throw Failure.network }

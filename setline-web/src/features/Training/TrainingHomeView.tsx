@@ -207,7 +207,7 @@ export function TrainingHomeView({
   // MARK: - The game's state
 
   /** Every badge, earned or not, as Training and its sheets read them. */
-  const milestones = Milestones.make({ sessions: app.sessions, bestStreak: app.streak.best });
+  const milestones = app.milestones;
 
   /** Today's workout was the one that met the week. */
   const securedToday = (day: AgendaDay, streak: TrainingStreak): boolean =>

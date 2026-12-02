@@ -50,9 +50,20 @@ final class StoredState {
     }
 }
 
+/// The last state written and its bytes. A sync that changed nothing hands
+/// back the state already stored; comparing is far cheaper than encoding
+/// the whole of it again to store the same bytes.
+@MainActor
+private final class WrittenBlob {
+    var email = ""
+    var raw: [String: JSONValue] = [:]
+    var data = Data()
+}
+
 @MainActor
 struct LocalStore {
     let context: ModelContext
+    private let written = WrittenBlob()
 
     private func row(for email: String) -> StoredState? {
         let lowered = email.lowercased()
@@ -85,9 +96,15 @@ struct LocalStore {
     /// Unsynced work saved before changes were recorded, if this device has
     /// any. Marked once, so it survives further saves until a sync recovers it.
     func unrecordedWork(for email: String) -> (state: LegacyState, savedAt: Date)? {
-        guard let row = row(for: email), let state = try? LegacyState(data: row.blob) else { return nil }
-        if let since = row.recoverySince { return (state, since) }
-        guard row.hasPendingChanges, row.pendingChanges == nil else { return nil }
+        guard let row = row(for: email) else { return nil }
+        // Asked on every sync, and almost always the answer is no: decide
+        // that from the flags before reading the whole blob.
+        if let since = row.recoverySince {
+            return (try? LegacyState(data: row.blob)).map { ($0, since) }
+        }
+        guard row.hasPendingChanges, row.pendingChanges == nil,
+              let state = try? LegacyState(data: row.blob)
+        else { return nil }
         row.recoverySince = row.updatedAt
         try? context.save()
         return (state, row.updatedAt)
@@ -105,9 +122,19 @@ struct LocalStore {
     }
 
     private func write(_ state: LegacyState, pending: [StateChange], syncedAt: Date?, for email: String) {
-        guard let data = try? state.encoded(), let changes = try? StateChange.encoder.encode(pending) else { return }
+        let data: Data
+        if written.email == email, written.raw == state.raw {
+            data = written.data
+        } else {
+            guard let encoded = try? state.encoded() else { return }
+            data = encoded
+            written.email = email
+            written.raw = state.raw
+            written.data = encoded
+        }
+        guard let changes = try? StateChange.encoder.encode(pending) else { return }
         if let row = row(for: email) {
-            row.blob = data
+            if row.blob != data { row.blob = data }
             row.updatedAt = Date()
             row.hasPendingChanges = !pending.isEmpty
             row.pendingChanges = changes

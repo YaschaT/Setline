@@ -480,7 +480,7 @@ struct FriendProfileView: View {
     /// this year; for a friend, the golds on the posts you can see.
     @State private var prsThisYear = 0
     private var reachedBadges: [Milestone] {
-        Milestones.make(sessions: app.sessions, bestStreak: app.streak.best).filter(\.isReached)
+        app.milestones.filter(\.isReached)
     }
 
     private func countPRs() {
@@ -522,7 +522,7 @@ struct FriendProfileView: View {
     @ViewBuilder
     private var badges: some View {
         if isMe {
-            let all = Milestones.make(sessions: app.sessions, bestStreak: app.streak.best) + app.habitMilestones()
+            let all = app.milestones + app.habitMilestones()
             let earned = all.filter(\.isReached)
             // The next of each kind, so the collection reads as a path, not a wall.
             let ahead = Dictionary(grouping: all.filter { !$0.isReached }, by: \.kind).values
