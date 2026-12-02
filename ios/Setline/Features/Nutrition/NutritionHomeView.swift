@@ -205,12 +205,13 @@ struct NutritionHomeView: View {
         ScrollView {
             // 24 between sections, 8 from a section's head to its card.
             VStack(alignment: .leading, spacing: SL.Space.s6) {
-                // The day, then what it was made of, then ideas for what is
-                // still missing — Training's order: now, done, next.
-                VStack(alignment: .leading, spacing: SL.Space.s3) {
-                    dayStrip
-                    hero
-                }
+                // The day, then the week it sits in, then what it was made
+                // of and ideas for what is still missing — Training's order:
+                // today's card first, the week's card under it.
+                hero
+                // Erased: the phone's Debug stack is 1 MB, and this screen's
+                // type grows with every block (`iphone-debug-stack-overflow`).
+                AnyView(daysCard)
                 mealNudge
                 mealsSection
                 ideasSection
@@ -701,10 +702,48 @@ struct NutritionHomeView: View {
 
     private var history: NutritionHistory { app.nutritionHistory(days: Self.daysBack, before: now) }
 
+    /// The week under the day, as Training has it: how this week went so
+    /// far, then five weeks of days to open, today on the right.
+    private var daysCard: some View {
+        VStack(alignment: .leading, spacing: SL.Space.s3) {
+            weekOverline
+            dayStrip
+        }
+        .padding(.horizontal, SL.Space.s5)
+        .padding(.top, SL.Space.s4)
+        .padding(.bottom, SL.Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SL.Surface.raised)
+        .clipShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
+                .strokeBorder(SL.Surface.hairline, lineWidth: SL.Metric.border)
+        )
+        .accessibilityElement(children: .contain)
+    }
+
+    /// "This week · 2 of 3 on target": the days of this week before today,
+    /// Monday first like Training's week. Today is still being eaten, so it
+    /// is not counted yet. Without targets there is no target to be on, so
+    /// it counts the days logged instead.
+    private var weekOverline: some View {
+        let today = Calendar.current.startOfDay(for: now)
+        let keys = Set(Schedule.mondayFirstWeek(containing: now).filter { $0 < today }.map { Schedule.dateKey($0) })
+        let past = history.days.filter { keys.contains($0.id) }
+        let counted = app.targets == nil ? past.filter(\.isLogged).count : past.filter(\.onTarget).count
+        let text = past.isEmpty ? "This week"
+            : app.targets == nil ? "This week · \(counted) of \(past.count) logged"
+            : "This week · \(counted) of \(past.count) on target"
+        return SLOverline(text: text, color: !past.isEmpty && counted == past.count ? SL.Signal.action : SL.Ink.secondary)
+            .accessibilityLabel(text)
+    }
+
     /// Five weeks and today, today on the right: the weekday, the date, and a
     /// dot for how the day went — mint on target, amber off, none unlogged.
-    /// Every day opens, and every day can be added to and corrected.
+    /// Every day opens, and every day can be added to and corrected. It runs
+    /// to the card's edges, so the days scroll under them.
     private var dayStrip: some View {
+        let inset = SL.Space.s5
         let past = Array(history.days.reversed())
         return ScrollViewReader { reader in
             ScrollView(.horizontal, showsIndicators: false) {
@@ -715,15 +754,15 @@ struct NutritionHomeView: View {
                                 logged: day.isLogged)
                     }
                     dayChip(date: now, key: nil, dot: day.entries.isEmpty ? nil : SL.Signal.action, logged: !day.entries.isEmpty)
-                    // The scroll lands on this, so today keeps the gutter
-                    // beside it instead of touching the edge.
+                    // The scroll lands on this, so today keeps the card's
+                    // inset beside it instead of touching the edge.
                     Color.clear
-                        .frame(width: SL.Space.gutterSession - SL.Space.s1, height: 1)
+                        .frame(width: inset - SL.Space.s1, height: 1)
                         .id("today")
                 }
-                .padding(.leading, SL.Space.gutterSession)
+                .padding(.leading, inset)
             }
-            .padding(.horizontal, -SL.Space.gutterSession)
+            .padding(.horizontal, -inset)
             .onAppear {
                 reader.scrollTo("today", anchor: .trailing)
                 #if DEBUG

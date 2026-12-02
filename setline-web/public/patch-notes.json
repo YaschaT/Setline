@@ -1,6 +1,25 @@
 {
   "notes": [
     {
+      "id": "2026-12-02-2",
+      "date": "2026-12-02",
+      "title": "Nutrition, redone",
+      "items": [
+        "Today's card reads “1,100 / 2,250 kcal” with what's left, and this week's days sit under it, like on Training.",
+        "Every meal stays open: add food at any hour, to today or any of the last five weeks.",
+        "Add food has clear ways in — Barcode, Enter manually, Build a meal — and your recipes now live there, with kcal and macros up front.",
+        "Tap anything you logged to change its name, amount, numbers, meal or day."
+      ]
+    },
+    {
+      "id": "2026-12-02",
+      "date": "2026-12-02",
+      "title": "Smoother logging",
+      "items": [
+        "Saving a set or adding food no longer makes the screen stutter, however long your history gets."
+      ]
+    },
+    {
       "id": "2026-11-25-2",
       "date": "2026-11-25",
       "title": "Small fixes",

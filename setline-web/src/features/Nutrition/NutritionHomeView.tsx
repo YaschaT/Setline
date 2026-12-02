@@ -19,7 +19,7 @@ import { SLFoodPhoto } from "../../design/components/SLFoodPhoto";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLHairline, slBody, slLead, slMeta } from "../../design/components/SLText";
 import {
-  SLAdaptiveRow, SLBar, SLDateText, SLHeaderButton, SLSectionHead, SLTabHeader, SLTabHeaderPinned, slUnbroken,
+  SLAdaptiveRow, SLBar, SLDateText, SLHeaderButton, SLOverline, SLSectionHead, SLTabHeader, SLTabHeaderPinned, slUnbroken,
 } from "../../design/components/SLPieces";
 import { SLPress } from "../../design/components/SLPress";
 import { SLUndoToast } from "../../design/components/SLUndoToast";
@@ -33,7 +33,7 @@ import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../co
 import { NutritionHistory, NutritionHistory_Day } from "../../core/Nutrition/NutritionHistory";
 import { GoalCheck, MealWindow } from "../../core/Progress/WeightGoal";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
-import { formatEnUS } from "../../core/Support/calendar";
+import { formatEnUS, startOfDay } from "../../core/Support/calendar";
 import { deepEqual, rounded, uuid } from "../../core/Support/swift";
 import { GoalCheckCard, GoalPreference, NutritionReminders } from "../Progress/GoalViews";
 import { TargetsSheet } from "../Account/TargetsSheet";
@@ -858,13 +858,15 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
    */
   const dayStrip = (() => {
     const past = [...history.days].reverse();
+    // It runs to the card's edges, so the days scroll under them.
+    const inset = SL.Space.s5;
     return (
       <ScrollView
         axis="horizontal"
         innerRef={stripRef}
-        style={{ marginLeft: -SL.Space.gutterSession, marginRight: -SL.Space.gutterSession, alignSelf: "stretch" }}
+        style={{ marginLeft: -inset, marginRight: -inset, alignSelf: "stretch" }}
       >
-        <HStack spacing={SL.Space.s1} style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, width: "max-content" }}>
+        <HStack spacing={SL.Space.s1} style={{ paddingLeft: inset, paddingRight: inset, width: "max-content" }}>
           {past.map((d) =>
             dayChip(
               d.date,
@@ -882,6 +884,37 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
       </ScrollView>
     );
   })();
+
+  /**
+   * "This week · 2 of 3 on target": the days of this week before today,
+   * Monday first like Training's week. Today is still being eaten, so it is
+   * not counted yet. Without targets it counts the days logged instead.
+   */
+  const weekOverline = (() => {
+    const today = startOfDay(now);
+    const keys = new Set(Schedule.mondayFirstWeek({ containing: now }).filter((d) => d < today).map((d) => Schedule.dateKey(d)));
+    const past = history.days.filter((d) => keys.has(NutritionHistory_Day.id(d)));
+    const counted = app.targets === undefined
+      ? past.filter(NutritionHistory_Day.isLogged).length
+      : past.filter(NutritionHistory_Day.onTarget).length;
+    const text = past.length === 0 ? "This week"
+      : app.targets === undefined ? `This week · ${counted} of ${past.length} logged`
+      : `This week · ${counted} of ${past.length} on target`;
+    return <SLOverline text={text} color={past.length > 0 && counted === past.length ? SL.Signal.action : SL.Ink.secondary} />;
+  })();
+
+  /** The week under the day, as Training has it: how this week went so far, then five weeks of days to open, today on the right. */
+  const daysCard = (
+    <div style={{ position: "relative", alignSelf: "stretch", borderRadius: SL.Radius.xl, background: SL.Surface.raised }}>
+      <div style={{ borderRadius: SL.Radius.xl, overflow: "hidden" }}>
+        <VStack alignment="leading" spacing={SL.Space.s3} style={{ paddingLeft: SL.Space.s5, paddingRight: SL.Space.s5, paddingTop: SL.Space.s4, paddingBottom: SL.Space.s3 }}>
+          {weekOverline}
+          {dayStrip}
+        </VStack>
+      </div>
+      <div aria-hidden style={{ position: "absolute", inset: 0, borderRadius: SL.Radius.xl, border: `${SL.Metric.border}px solid ${SL.Surface.hairline}`, pointerEvents: "none" }} />
+    </div>
+  );
 
   // MARK: - The meals
 
@@ -1132,11 +1165,9 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           spacing={SL.Space.s6}
           style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Metric.tabContentTop, paddingBottom: SL.Space.s6 }}
         >
-          {/* The day, then what it was made of, then ideas for what is still missing — Training's order: now, done, next. */}
-          <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
-            {dayStrip}
-            {hero}
-          </VStack>
+          {/* The day, then the week it sits in, then what it was made of and ideas for what is still missing — Training's order: today's card first, the week's card under it. */}
+          {hero}
+          {daysCard}
           {mealNudge}
           {mealsSection}
           {ideasSection}
