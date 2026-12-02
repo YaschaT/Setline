@@ -18,6 +18,8 @@ export function SLPress({
   disabled?: boolean;
   style?: CSSProperties;
   "aria-label"?: string;
+  "aria-pressed"?: boolean;
+  "aria-expanded"?: boolean;
   children?: ReactNode;
 }) {
   const reduceMotion = useReduceMotion();
@@ -26,6 +28,8 @@ export function SLPress({
       onPress={p.onPress}
       disabled={p.disabled}
       aria-label={p["aria-label"]}
+      aria-pressed={p["aria-pressed"]}
+      aria-expanded={p["aria-expanded"]}
       style={(isPressed) => {
         const pressed = isPressed && !reduceMotion;
         return {

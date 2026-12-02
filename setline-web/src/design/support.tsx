@@ -35,6 +35,7 @@ export function PressButton(p: {
   innerRef?: Ref<HTMLButtonElement>;
   "aria-label"?: string;
   "aria-pressed"?: boolean;
+  "aria-expanded"?: boolean;
   "aria-current"?: "page" | "true";
   "aria-hidden"?: boolean;
   role?: string;
@@ -50,6 +51,7 @@ export function PressButton(p: {
       disabled={p.disabled}
       aria-label={p["aria-label"]}
       aria-pressed={p["aria-pressed"]}
+      aria-expanded={p["aria-expanded"]}
       aria-current={p["aria-current"]}
       aria-hidden={p["aria-hidden"]}
       role={p.role}
