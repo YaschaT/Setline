@@ -1,7 +1,7 @@
 // Port of ios/SetlineCore/Tests/SetlineCoreTests/RecipesTests.swift.
 import { test } from "node:test";
 import { Meal } from "../../src/core/Nutrition/NutritionDay";
-import { Recipe, Recipes } from "../../src/core/Nutrition/Recipes";
+import { Recipe, Recipe_Ingredient, Recipe_Tag, Recipes } from "../../src/core/Nutrition/Recipes";
 import { assertClose, assertEqual, assertGreaterThanOrEqual, assertTrue } from "../helpers";
 
 test("testEveryMealHasRecipes", () => {
@@ -48,4 +48,47 @@ test("testLoggingWritesOneEntryWithTheTotals", () => {
   assertEqual(entry.meal, Meal.avondeten);
   assertEqual(entry.calories, Recipe.macros(bowl).calories);
   assertEqual(entry.protein, Recipe.macros(bowl).protein);
+});
+
+test("testEveryMealHasFiveRecipes", () => {
+  for (const meal of [Meal.ontbijt, Meal.lunch, Meal.avondeten, Meal.snack]) {
+    assertEqual(Recipes.for(meal).length, 5, Meal.label(meal));
+  }
+  assertEqual(new Set(Recipes.all.map((r) => r.id)).size, Recipes.all.length);
+});
+
+test("testServingsScaleTheMacrosAndTheEntry", () => {
+  const oats = Recipes.all.find((r) => r.id === "protein-oats");
+  if (oats === undefined) throw new Error("XCTUnwrap failed");
+  assertEqual(Recipe.macros(oats, { servings: 2 }).calories, 1106);
+  assertEqual(Recipe.macros(oats, { servings: 1 }).calories, Recipe.macros(oats).calories);
+  const entry = Recipe.entry(oats, { id: "x", date: new Date(0), servings: 1.5 });
+  assertEqual(entry.calories, Recipe.macros(oats, { servings: 1.5 }).calories);
+  assertEqual(entry.amount, Math.round(Recipe.grams(oats) * 1.5));
+});
+
+test("testIngredientAmountsFollowTheServings", () => {
+  const oats = Recipes.all.find((r) => r.id === "protein-oats");
+  if (oats === undefined) throw new Error("XCTUnwrap failed");
+  assertEqual(Recipe_Ingredient.amount(oats.ingredients[0], { servings: 1 }), "60 g");
+  assertEqual(Recipe_Ingredient.amount(oats.ingredients[0], { servings: 2 }), "120 g");
+  assertEqual(Recipe_Ingredient.amount(oats.ingredients[2], { servings: 2 }), "2 × 1 scoop");
+  assertEqual(Recipe_Ingredient.amount(oats.ingredients[2], { servings: 0.5 }), "½ × 1 scoop");
+  assertEqual(Recipe_Ingredient.macros(oats.ingredients[0]).calories, 233);
+});
+
+test("testTagsAndSplit", () => {
+  const quark = Recipes.all.find((r) => r.id === "quark-bowl");
+  const salmon = Recipes.all.find((r) => r.id === "salmon-tray");
+  if (quark === undefined || salmon === undefined) throw new Error("XCTUnwrap failed");
+  assertEqual(Recipe.tags(quark), [Recipe_Tag.quick, Recipe_Tag.noCook, Recipe_Tag.vegetarian]);
+  assertEqual(Recipe.tags(salmon), []);
+  const split = Recipe.energySplit(quark);
+  assertClose(split.protein + split.carbs + split.fat, 1, 0.0001);
+  assertEqual(Recipe.fits(quark, { caloriesLeft: undefined }), undefined);
+  assertEqual(Recipe.fits(quark, { caloriesLeft: 2000 }), true);
+  assertEqual(Recipe.fits(quark, { caloriesLeft: 100 }), false);
+  assertEqual(Recipe.servingsLabel(0.5), "½");
+  assertEqual(Recipe.servingsLabel(1.5), "1½");
+  assertEqual(Recipe.servingsLabel(2), "2");
 });

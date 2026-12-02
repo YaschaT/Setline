@@ -14,6 +14,7 @@ import { useApp } from "../../data/AppState";
 import { NumberDisplay, NumberInput } from "../../core/Engine/NumberDisplay";
 import { Meal, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { SavedMeal } from "../../core/Nutrition/SavedMeal";
+import { Recipe, Recipe_Ingredient } from "../../core/Nutrition/Recipes";
 
 interface Draft {
   id: string;
@@ -221,4 +222,20 @@ export function MealBuilderSheet({
       />
     </SLSheet>
   );
+}
+
+/**
+ * `extension SavedMeal { init(recipe:) }` — a recipe kept as a meal of your
+ * own: the same ingredients with what each brings, to change and log again
+ * from My meals.
+ */
+export function savedMealFromRecipe(recipe: Recipe): SavedMeal {
+  return {
+    id: `meal-${Math.trunc(Date.now())}`,
+    name: recipe.name,
+    ingredients: recipe.ingredients.map((item) => {
+      const m = Recipe_Ingredient.macros(item);
+      return { id: crypto.randomUUID(), name: item.name, amount: item.amount, calories: m.calories, protein: m.protein, carbs: m.carbs, fat: m.fat };
+    }),
+  };
 }

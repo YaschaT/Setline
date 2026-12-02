@@ -1343,7 +1343,7 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     <div style={{ display: "flex", flexDirection: "column", flex: "1 1 0", minHeight: 0, height: "100%", background: SL.Surface.ground, paddingBottom: "env(safe-area-inset-bottom)" }}>
       <style>{spinnerCSS}</style>
       <div style={{ flexShrink: 0, paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: `calc(${SL.Space.s3}px + env(safe-area-inset-top))`, paddingBottom: SL.Space.s3 }}>
-        <ScanTopBar title="Scan your meal" subtitle="A photo, or a line about what you ate" onClose={onClose} />
+        <ScanTopBar title="Ask Tally" subtitle="Say what you ate, or snap a photo" onClose={onClose} />
       </div>
 
       <ScrollView style={{ flex: "1 1 0" }}>

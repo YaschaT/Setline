@@ -15,6 +15,9 @@
 .sl-stepper-field::placeholder { color: rgba(242, 245, 243, 0.55); opacity: 1; }
 .sl-stepper-field:focus { outline: none; }
 
+/* SFSymbol: a filled circle's mark, drawn again without its circle. */
+.sl-sf-knockout circle { display: none; }
+
 /* `.symbolEffect(.bounce)`. */
 @keyframes sl-symbol-bounce {
   0% { transform: scale(1); }

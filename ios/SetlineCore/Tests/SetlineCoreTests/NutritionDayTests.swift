@@ -124,4 +124,30 @@ final class NumberInputTests: XCTestCase {
         XCTAssertEqual(NumberInput.value(""), 0)
         XCTAssertEqual(NumberInput.value("abc"), 0)
     }
+
+    func testAnItemAddedToAnEarlierDaySaysItsMealsUsualTime() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Europe/Brussels")!
+        let now = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 2, hour: 21, minute: 15)))
+        let yesterday = try XCTUnwrap(calendar.date(byAdding: .day, value: -1, to: now))
+        XCTAssertEqual(Meal.lunch.moment(on: now, now: now, calendar: calendar), now)
+        let lunch = Meal.lunch.moment(on: yesterday, now: now, calendar: calendar)
+        XCTAssertEqual(calendar.component(.hour, from: lunch), 12)
+        XCTAssertEqual(calendar.component(.minute, from: lunch), 30)
+        XCTAssertEqual(calendar.component(.day, from: lunch), 1)
+
+        let entry = NutritionEntry(id: "a", date: "2026-12-02", meal: Meal.ontbijt.rawValue, name: "Oats",
+                                   calories: 300, protein: 10, carbs: 50, fat: 6, amount: 80, unit: "g", loggedAt: now)
+        let moved = entry.moved(to: yesterday, now: now, calendar: calendar)
+        XCTAssertEqual(moved.date, "2026-12-01")
+        XCTAssertEqual(moved.id, "a")
+        XCTAssertEqual(moved.loggedAt.map { calendar.component(.hour, from: $0) }, 8)
+        XCTAssertEqual(entry.moved(to: now, now: now, calendar: calendar), entry)
+
+        let renamed = entry.with(name: "Porridge", calories: 320)
+        XCTAssertEqual(renamed.name, "Porridge")
+        XCTAssertEqual(renamed.calories, 320)
+        XCTAssertEqual(renamed.protein, 10)
+        XCTAssertEqual(renamed.amount, 80)
+    }
 }

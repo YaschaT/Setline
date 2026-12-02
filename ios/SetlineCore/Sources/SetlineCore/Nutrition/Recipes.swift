@@ -21,6 +21,30 @@ public struct Recipe: Identifiable, Equatable, Sendable {
             self.amount = amount ?? "\(Int(grams)) g"
             self.per100 = per100
         }
+
+        /// What this ingredient brings to the recipe, at `servings`.
+        public func macros(servings: Double = 1) -> Macros {
+            let factor = grams * servings / 100
+            return Macros((per100.calories * factor).rounded(), (per100.protein * factor * 10).rounded() / 10,
+                          (per100.carbs * factor * 10).rounded() / 10, (per100.fat * factor * 10).rounded() / 10)
+        }
+
+        /// How the list says it for `servings`: weighed amounts in grams,
+        /// counted ones as "2 × 1 scoop".
+        public func amount(servings: Double) -> String {
+            guard servings != 1 else { return amount }
+            if amount == "\(Int(grams)) g" { return "\(Int((grams * servings).rounded())) g" }
+            return "\(Recipe.servingsLabel(servings)) × \(amount)"
+        }
+    }
+
+    /// What kind of cooking a recipe asks for, said as a chip.
+    public enum Tag: String, CaseIterable, Sendable {
+        case quick = "Under 10 min"
+        case noCook = "No cooking"
+        case vegetarian = "Vegetarian"
+        case plantBased = "Plant-based"
+        case mealPrep = "Meal prep"
     }
 
     public struct Macros: Equatable, Sendable {
@@ -43,20 +67,68 @@ public struct Recipe: Identifiable, Equatable, Sendable {
     public let steps: [String]
     /// The main ingredient's photo.
     public let imageName: String
+    /// The kinds that are written down; `tags` adds the ones the numbers say.
+    let kinds: [Tag]
+
+    public init(id: String, name: String, meal: Meal, minutes: Int, summary: String,
+                ingredients: [Ingredient], steps: [String], imageName: String, kinds: [Tag] = []) {
+        self.id = id
+        self.name = name
+        self.meal = meal
+        self.minutes = minutes
+        self.summary = summary
+        self.ingredients = ingredients
+        self.steps = steps
+        self.imageName = imageName
+        self.kinds = kinds
+    }
 
     /// The whole recipe, one serving, rounded as the app rounds a portion.
-    public var macros: Macros {
+    public var macros: Macros { macros(servings: 1) }
+
+    /// The recipe made for `servings` people (or eaten one and a half times).
+    public func macros(servings: Double) -> Macros {
         func sum(_ value: (Macros) -> Double) -> Double {
-            ingredients.reduce(0) { $0 + value($1.per100) * $1.grams / 100 }.rounded()
+            (ingredients.reduce(0) { $0 + value($1.per100) * $1.grams / 100 } * servings).rounded()
         }
         return Macros(sum(\.calories), sum(\.protein), sum(\.carbs), sum(\.fat))
     }
 
     public var grams: Double { ingredients.reduce(0) { $0 + $1.grams } }
 
-    /// What logging it writes: one entry, the recipe's name and totals.
-    public func entry(id: String, date: Date, meal: Meal? = nil, calendar: Calendar = .current) -> NutritionEntry {
+    /// Quick first, then what is written down.
+    public var tags: [Tag] { (minutes <= 10 ? [.quick] : []) + kinds }
+
+    /// Of the energy, the share protein, carbs and fat give (4 · 4 · 9), each
+    /// 0…1. What the split bar on the recipe draws.
+    public var energySplit: (protein: Double, carbs: Double, fat: Double) {
         let m = macros
+        let total = m.protein * 4 + m.carbs * 4 + m.fat * 9
+        guard total > 0 else { return (0, 0, 0) }
+        return (m.protein * 4 / total, m.carbs * 4 / total, m.fat * 9 / total)
+    }
+
+    /// Whether one serving fits in what is left of the day: no more than the
+    /// calories left (with 10 % to spare). Nil without a calorie target.
+    public func fits(caloriesLeft: Double?) -> Bool? {
+        guard let caloriesLeft else { return nil }
+        return macros.calories <= caloriesLeft * 1.1
+    }
+
+    /// "½", "1", "1½", "2".
+    public static func servingsLabel(_ servings: Double) -> String {
+        let whole = Int(servings)
+        let half = servings - Double(whole) >= 0.5
+        switch (whole, half) {
+        case (0, true): return "½"
+        case (_, true): return "\(whole)½"
+        default: return "\(whole)"
+        }
+    }
+
+    /// What logging it writes: one entry, the recipe's name and totals.
+    public func entry(id: String, date: Date, meal: Meal? = nil, servings: Double = 1, calendar: Calendar = .current) -> NutritionEntry {
+        let m = macros(servings: servings)
         return NutritionEntry(
             id: id,
             date: Schedule.dateKey(date, calendar: calendar),
@@ -66,7 +138,7 @@ public struct Recipe: Identifiable, Equatable, Sendable {
             protein: m.protein,
             carbs: m.carbs,
             fat: m.fat,
-            amount: grams.rounded(),
+            amount: (grams * servings).rounded(),
             unit: "g",
             loggedAt: date
         )
@@ -126,7 +198,7 @@ public enum Recipes {
                    "Take the pan off the heat and stir in the whey until smooth — off the heat, so it does not clump.",
                    "Slice the banana over the top and add the blueberries.",
                ],
-               imageName: "FoodOats"),
+               imageName: "FoodOats", kinds: [.vegetarian]),
         Recipe(id: "quark-bowl", name: "Quark berry bowl", meal: .ontbijt, minutes: 5,
                summary: "No cooking, done in five minutes.",
                ingredients: [
@@ -138,7 +210,7 @@ public enum Recipes {
                    "Top with the blueberries and scatter the oats over for crunch.",
                    "Drizzle with the honey.",
                ],
-               imageName: "FoodQuark"),
+               imageName: "FoodQuark", kinds: [.noCook, .vegetarian]),
         Recipe(id: "spinach-scramble", name: "Spinach scramble on toast", meal: .ontbijt, minutes: 10,
                summary: "Three eggs, greens and wholegrain bread.",
                ingredients: [
@@ -151,7 +223,7 @@ public enum Recipes {
                    "Whisk the eggs with a pinch of salt, pour them in and stir slowly until just set.",
                    "Pile onto the toast and finish with black pepper.",
                ],
-               imageName: "FoodEggs"),
+               imageName: "FoodEggs", kinds: [.vegetarian]),
 
         // Lunch
         Recipe(id: "chicken-rice-bowl", name: "Chicken rice bowl", meal: .lunch, minutes: 20,
@@ -167,7 +239,7 @@ public enum Recipes {
                    "Steam or boil the broccoli for 4 minutes.",
                    "Fill a bowl with the rice, add the chicken and broccoli, and pour over the soy sauce.",
                ],
-               imageName: "FoodChicken"),
+               imageName: "FoodChicken", kinds: [.mealPrep]),
         Recipe(id: "tuna-avocado-wrap", name: "Tuna avocado wrap", meal: .lunch, minutes: 10,
                summary: "Pantry protein, ready in ten minutes.",
                ingredients: [
@@ -180,7 +252,7 @@ public enum Recipes {
                    "Mash the avocado and spread it over the wrap.",
                    "Add the tuna and the halved tomatoes, then roll it up tightly and cut in two.",
                ],
-               imageName: "FoodTuna"),
+               imageName: "FoodTuna", kinds: [.noCook]),
         Recipe(id: "lentil-feta-salad", name: "Lentil feta salad", meal: .lunch, minutes: 15,
                summary: "Plant protein and fibre that keeps you full.",
                ingredients: [
@@ -194,7 +266,7 @@ public enum Recipes {
                    "Toss everything with the spinach, the oil and a squeeze of lemon.",
                    "Crumble the feta over the top.",
                ],
-               imageName: "FoodLentils"),
+               imageName: "FoodLentils", kinds: [.vegetarian, .mealPrep]),
 
         // Dinner
         Recipe(id: "salmon-tray", name: "Salmon sweet potato tray", meal: .avondeten, minutes: 30,
@@ -222,7 +294,7 @@ public enum Recipes {
                    "Add the passata, season, and simmer for 10 minutes.",
                    "Stir the spinach through until wilted, then toss with the drained pasta.",
                ],
-               imageName: "FoodPasta"),
+               imageName: "FoodPasta", kinds: [.mealPrep]),
         Recipe(id: "tofu-stir-fry", name: "Tofu stir-fry", meal: .avondeten, minutes: 20,
                summary: "Fully plant-based and protein-rich.",
                ingredients: [
@@ -236,7 +308,7 @@ public enum Recipes {
                    "Add the broccoli and a splash of water, cover, and steam for 3 minutes.",
                    "Stir in the soy sauce and serve over the rice.",
                ],
-               imageName: "FoodTofu"),
+               imageName: "FoodTofu", kinds: [.plantBased, .mealPrep]),
 
         // Snacks
         Recipe(id: "cottage-apple", name: "Cottage cheese & apple", meal: .snack, minutes: 2,
@@ -249,7 +321,7 @@ public enum Recipes {
                    "Dice the apple.",
                    "Spoon over the cottage cheese and dust with cinnamon.",
                ],
-               imageName: "FoodCottage"),
+               imageName: "FoodCottage", kinds: [.noCook, .vegetarian]),
         Recipe(id: "peanut-yogurt", name: "Peanut yogurt bowl", meal: .snack, minutes: 3,
                summary: "Creamy and filling between meals.",
                ingredients: [
@@ -260,7 +332,7 @@ public enum Recipes {
                    "Stir the peanut butter loosely through the yogurt, leaving ribbons.",
                    "Top with the blueberries.",
                ],
-               imageName: "FoodYogurt"),
+               imageName: "FoodYogurt", kinds: [.noCook, .vegetarian]),
         Recipe(id: "turkey-avocado-toast", name: "Turkey avocado toast", meal: .snack, minutes: 5,
                summary: "A savoury snack between meals.",
                ingredients: [
@@ -272,6 +344,111 @@ public enum Recipes {
                    "Lay the turkey on top and finish with pepper and a little salt.",
                ],
                imageName: "FoodTurkey"),
+
+        // Added 2026-12: more to choose from, five a meal.
+        Recipe(id: "overnight-oats", name: "Overnight protein oats", meal: .ontbijt, minutes: 5,
+               summary: "Made the night before, eaten cold from the jar.",
+               ingredients: [
+                   .init("Oats", 50, nil, oats), .init("Semi-skimmed milk", 200, "200 ml", milk),
+                   .init("Whey protein", 30, "1 scoop", whey), .init("Greek yogurt", 100, nil, yogurt),
+                   .init("Blueberries", 50, nil, blueberries),
+               ],
+               steps: [
+                   "Stir the oats, milk, whey and yogurt together in a jar until no powder is left.",
+                   "Close it and leave it in the fridge overnight, or at least 4 hours.",
+                   "Stir once more and top with the blueberries.",
+               ],
+               imageName: "FoodBlueberries", kinds: [.noCook, .vegetarian, .mealPrep]),
+        Recipe(id: "banana-shake", name: "Banana oat shake", meal: .ontbijt, minutes: 3,
+               summary: "Breakfast you can drink on the way.",
+               ingredients: [
+                   .init("Semi-skimmed milk", 300, "300 ml", milk), .init("Whey protein", 30, "1 scoop", whey),
+                   .init("Banana", 120, "1 banana", banana), .init("Oats", 30, nil, oats),
+                   .init("Peanut butter", 15, "1 tbsp", peanutButter),
+               ],
+               steps: [
+                   "Put everything in a blender, the milk first.",
+                   "Blend for 30 seconds until smooth; add a few ice cubes if you like it cold.",
+               ],
+               imageName: "FoodShake", kinds: [.noCook, .vegetarian]),
+        Recipe(id: "egg-avocado-toast", name: "Egg avocado toast", meal: .lunch, minutes: 10,
+               summary: "Eggs and cottage cheese make it a full protein lunch.",
+               ingredients: [
+                   .init("Eggs", 150, "3 eggs", eggs), .init("Wholegrain bread", 70, "2 slices", bread),
+                   .init("Avocado", 50, "⅓ avocado", avocado), .init("Cottage cheese", 100, nil, cottage),
+                   .init("Cherry tomatoes", 60, "5 tomatoes", tomatoes),
+               ],
+               steps: [
+                   "Boil the eggs for 7 minutes, cool them in cold water and peel.",
+                   "Toast the bread and mash the avocado over it.",
+                   "Spread the cottage cheese on top, then the sliced eggs and halved tomatoes.",
+                   "Finish with salt, pepper and chilli flakes.",
+               ],
+               imageName: "FoodAvocado", kinds: [.vegetarian]),
+        Recipe(id: "chicken-pasta-salad", name: "Chicken pasta salad", meal: .lunch, minutes: 20,
+               summary: "Keeps three days in the fridge — make it on Sunday.",
+               ingredients: [
+                   .init("Wholewheat pasta, dry", 75, nil, pasta), .init("Chicken breast", 120, nil, chicken),
+                   .init("Cherry tomatoes", 80, nil, tomatoes), .init("Spinach", 30, "1 handful", spinach),
+                   .init("Feta", 30, nil, feta), .init("Olive oil", 5, "1 tsp", oliveOil),
+               ],
+               steps: [
+                   "Cook the pasta as the pack says, then rinse it cold and drain.",
+                   "Fry the chicken in the oil for 6–7 minutes until cooked through, and slice it.",
+                   "Toss the pasta, chicken, halved tomatoes and spinach together.",
+                   "Crumble the feta over and season with lemon, salt and pepper.",
+               ],
+               imageName: "FoodPasta", kinds: [.mealPrep]),
+        Recipe(id: "teriyaki-salmon-bowl", name: "Honey soy salmon bowl", meal: .avondeten, minutes: 20,
+               summary: "Sweet, salty and done in one pan.",
+               ingredients: [
+                   .init("Salmon", 150, "1 fillet", salmon), .init("Rice, cooked", 180, nil, rice),
+                   .init("Broccoli", 100, nil, broccoli), .init("Soy sauce", 15, "1 tbsp", soySauce),
+                   .init("Honey", 10, "2 tsp", honey),
+               ],
+               steps: [
+                   "Stir the soy sauce and honey together.",
+                   "Fry the salmon skin-side down for 4 minutes, turn it, and cook 3 more.",
+                   "Pour the sauce into the pan and spoon it over the salmon as it thickens.",
+                   "Steam the broccoli and serve everything over the rice.",
+               ],
+               imageName: "FoodRice"),
+        Recipe(id: "turkey-lentil-chili", name: "Turkey lentil chili", meal: .avondeten, minutes: 30,
+               summary: "The most protein per plate, and better the next day.",
+               ingredients: [
+                   .init("Turkey mince", 150, nil, turkey), .init("Lentils, cooked", 150, nil, lentils),
+                   .init("Passata", 200, "200 ml", passata), .init("Rice, cooked", 120, nil, rice),
+                   .init("Olive oil", 5, "1 tsp", oliveOil),
+               ],
+               steps: [
+                   "Brown the mince in the oil over high heat for 5 minutes.",
+                   "Add a teaspoon each of cumin, paprika and chilli and stir for a minute.",
+                   "Add the passata and the lentils and simmer for 15 minutes.",
+                   "Serve over the rice.",
+               ],
+               imageName: "FoodLentils", kinds: [.mealPrep]),
+        Recipe(id: "quark-banana-pudding", name: "Banana quark pudding", meal: .snack, minutes: 3,
+               summary: "Tastes like dessert, eats like a shake.",
+               ingredients: [
+                   .init("Quark", 200, nil, quark), .init("Banana", 60, "½ banana", banana),
+                   .init("Honey", 5, "1 tsp", honey), .init("Cinnamon", 1, "a pinch", cinnamon),
+               ],
+               steps: [
+                   "Mash the banana with a fork.",
+                   "Stir it through the quark with the honey until smooth, and dust with cinnamon.",
+               ],
+               imageName: "FoodBanana", kinds: [.noCook, .vegetarian]),
+        Recipe(id: "turkey-wrap", name: "Turkey snack wrap", meal: .snack, minutes: 5,
+               summary: "Half a lunch, for when dinner is late.",
+               ingredients: [
+                   .init("Wholewheat wrap", 60, "1 wrap", wrap), .init("Turkey breast", 60, "3 slices", turkey),
+                   .init("Greek yogurt", 30, "2 tbsp", yogurt), .init("Spinach", 20, "a handful", spinach),
+               ],
+               steps: [
+                   "Spread the yogurt over the wrap and season it.",
+                   "Lay the turkey and spinach on top, roll it up tightly and cut in two.",
+               ],
+               imageName: "FoodBread", kinds: [.noCook]),
     ]
 
     /// Photos only recipes use, credited beside the quick adds' own.

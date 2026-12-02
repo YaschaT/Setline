@@ -104,6 +104,38 @@ public struct NutritionEntry: Identifiable, Equatable, Sendable {
         )
     }
 
+    /// The same item with its own words and numbers written over — what the
+    /// item sheet saves when the reader types instead of stepping.
+    public func with(
+        name: String? = nil,
+        calories: Double? = nil,
+        protein: Double? = nil,
+        carbs: Double? = nil,
+        fat: Double? = nil,
+        amount: Double? = nil,
+        unit: String? = nil
+    ) -> NutritionEntry {
+        NutritionEntry(
+            id: id, date: date, meal: meal, name: name ?? self.name,
+            calories: calories ?? self.calories, protein: protein ?? self.protein,
+            carbs: carbs ?? self.carbs, fat: fat ?? self.fat,
+            amount: amount ?? self.amount, unit: unit ?? self.unit, loggedAt: loggedAt
+        )
+    }
+
+    /// The same item on another day. An item moved to a day that is not
+    /// today says it was eaten at its meal's usual time there.
+    public func moved(to day: Date, now: Date = Date(), calendar: Calendar = .current) -> NutritionEntry {
+        let key = Schedule.dateKey(day, calendar: calendar)
+        guard key != date else { return self }
+        let heading = Meal(rawValue: meal) ?? .snack
+        return NutritionEntry(
+            id: id, date: key, meal: meal, name: name,
+            calories: calories, protein: protein, carbs: carbs, fat: fat,
+            amount: amount, unit: unit, loggedAt: heading.moment(on: day, now: now, calendar: calendar)
+        )
+    }
+
     public var json: JSONValue {
         var object: [String: JSONValue] = [
             "id": .string(id),
@@ -155,6 +187,25 @@ public enum Meal: String, CaseIterable, Identifiable, Sendable {
 
     /// How a sentence names it: "Add to dinner".
     public var spoken: String { label.lowercased() }
+
+    /// The hour this meal is usually eaten at.
+    public var usualTime: (hour: Int, minute: Int) {
+        switch self {
+        case .ontbijt: return (8, 0)
+        case .lunch: return (12, 30)
+        case .preWorkout: return (17, 0)
+        case .avondeten: return (19, 0)
+        case .snack: return (16, 0)
+        }
+    }
+
+    /// When an item added now to `day` was eaten: now, when the day is today;
+    /// on any other day, that day at this meal's usual time — the clock says
+    /// nothing about a day that is already over.
+    public func moment(on day: Date, now: Date = Date(), calendar: Calendar = .current) -> Date {
+        if calendar.isDate(day, inSameDayAs: now) { return now }
+        return calendar.date(bySettingHour: usualTime.hour, minute: usualTime.minute, second: 0, of: day) ?? day
+    }
 
     /// What is most likely being logged at this hour — the meal picker opens
     /// there, and is one tap from anything else. The hours are the web app's

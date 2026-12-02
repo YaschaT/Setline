@@ -41,4 +41,44 @@ final class RecipesTests: XCTestCase {
         XCTAssertEqual(entry.calories, bowl.macros.calories)
         XCTAssertEqual(entry.protein, bowl.macros.protein)
     }
+
+    func testEveryMealHasFiveRecipes() {
+        for meal in [Meal.ontbijt, .lunch, .avondeten, .snack] {
+            XCTAssertEqual(Recipes.for(meal).count, 5, meal.label)
+        }
+        XCTAssertEqual(Set(Recipes.all.map(\.id)).count, Recipes.all.count)
+    }
+
+    func testServingsScaleTheMacrosAndTheEntry() throws {
+        let oats = try XCTUnwrap(Recipes.all.first { $0.id == "protein-oats" })
+        XCTAssertEqual(oats.macros(servings: 2).calories, 1106)
+        XCTAssertEqual(oats.macros(servings: 1).calories, oats.macros.calories)
+        let entry = oats.entry(id: "x", date: Date(timeIntervalSince1970: 0), servings: 1.5)
+        XCTAssertEqual(entry.calories, oats.macros(servings: 1.5).calories)
+        XCTAssertEqual(entry.amount, (oats.grams * 1.5).rounded())
+    }
+
+    func testIngredientAmountsFollowTheServings() throws {
+        let oats = try XCTUnwrap(Recipes.all.first { $0.id == "protein-oats" })
+        XCTAssertEqual(oats.ingredients[0].amount(servings: 1), "60 g")
+        XCTAssertEqual(oats.ingredients[0].amount(servings: 2), "120 g")
+        XCTAssertEqual(oats.ingredients[2].amount(servings: 2), "2 × 1 scoop")
+        XCTAssertEqual(oats.ingredients[2].amount(servings: 0.5), "½ × 1 scoop")
+        XCTAssertEqual(oats.ingredients[0].macros().calories, 233)
+    }
+
+    func testTagsAndSplit() throws {
+        let quark = try XCTUnwrap(Recipes.all.first { $0.id == "quark-bowl" })
+        XCTAssertEqual(quark.tags, [.quick, .noCook, .vegetarian])
+        let salmon = try XCTUnwrap(Recipes.all.first { $0.id == "salmon-tray" })
+        XCTAssertEqual(salmon.tags, [])
+        let split = quark.energySplit
+        XCTAssertEqual(split.protein + split.carbs + split.fat, 1, accuracy: 0.0001)
+        XCTAssertEqual(quark.fits(caloriesLeft: nil), nil)
+        XCTAssertEqual(quark.fits(caloriesLeft: 2000), true)
+        XCTAssertEqual(quark.fits(caloriesLeft: 100), false)
+        XCTAssertEqual(Recipe.servingsLabel(0.5), "½")
+        XCTAssertEqual(Recipe.servingsLabel(1.5), "1½")
+        XCTAssertEqual(Recipe.servingsLabel(2), "2")
+    }
 }

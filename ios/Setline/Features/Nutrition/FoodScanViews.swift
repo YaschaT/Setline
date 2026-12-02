@@ -293,7 +293,7 @@ struct FoodPhotoScanSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScanTopBar(title: "Scan your meal", subtitle: "A photo, or a line about what you ate", onClose: onClose)
+            ScanTopBar(title: "Ask Tally", subtitle: "Say what you ate, or snap a photo", onClose: onClose)
                 .padding(.horizontal, SL.Space.gutterSession)
                 .padding(.top, SL.Space.s3)
                 .padding(.bottom, SL.Space.s3)

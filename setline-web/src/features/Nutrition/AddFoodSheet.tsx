@@ -1,9 +1,9 @@
 // AddFoodSheet.swift — Artboard 42c · Toevoegen.
 //
 // The meal is already chosen, because the hour knows which one it is, and one
-// tap changes it. Under it: a search, then what this account eats at this
-// meal, then what it ate last — each row an item it has logged before, at the
-// amount it was logged at, one ⊕ from being logged again.
+// tap changes it. Under it: a search, the four ways in besides it (Ask Tally,
+// Barcode, Enter manually, Build a meal), and three lists — Recent, My meals
+// and Recipes — each row one ⊕ from being logged.
 //
 // Nothing here is invented. The lists are the account's own entries, and the
 // search is the web app's endpoint (`/api/food-search`), shown in the order
@@ -12,7 +12,7 @@ import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 
 import { SL, slFont } from "../../design/tokens";
 import { FullScreenCover, HStack, Pressable, ScrollView, Sheet, Spacer, Text, VStack, type Binding } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
-import { SLPrimaryButton, colorOpacity } from "../../design/SetlineTokens";
+import { SLPrimaryButton, colorOpacity, spring } from "../../design/SetlineTokens";
 import { Presentation } from "../../design/support";
 import { slLineHeight } from "../../design/SLDynamicType";
 import { SLSound } from "../../design/SLSound";
@@ -28,12 +28,25 @@ import { FavoriteFood, ScannedFood } from "../../core/Nutrition/FoodLookup";
 import { FoodMemory } from "../../core/Nutrition/FoodMemory";
 import { MealRecognition, MealRecognition_Food } from "../../core/Nutrition/MealRecognition";
 import { Meal, MealSection, NutritionEntry } from "../../core/Nutrition/NutritionDay";
+import { Recipe } from "../../core/Nutrition/Recipes";
 import { charCount, trimmingWhitespaces, trimmingWhitespacesAndNewlines } from "../../core/Support/nutrition";
+import { addDays, formatEnUS, isSameDay } from "../../core/Support/calendar";
+import { useReduceMotion } from "../../design/support";
 import { BarcodeScanSheet, FoodPhotoScanSheet } from "./FoodScanViews";
-import { MealBuilderSheet } from "./MealBuilder";
+import { MealBuilderSheet, savedMealFromRecipe } from "./MealBuilder";
+import { RecipeList, RecipeSheet } from "./RecipeViews";
 import { SavedMeal } from "../../core/Nutrition/SavedMeal";
 
 type Scanner = "barcode" | "photo";
+
+/** `AddFoodSheet.Source` — which list shows under the ways to add while nothing is searched. */
+export type AddFoodSheet_Source = "Recent" | "My meals" | "Recipes";
+export const AddFoodSheet_Source = {
+  recent: "Recent" as AddFoodSheet_Source,
+  meals: "My meals" as AddFoodSheet_Source,
+  recipes: "Recipes" as AddFoodSheet_Source,
+  allCases: ["Recent", "My meals", "Recipes"] as AddFoodSheet_Source[],
+};
 type Field = "query" | "name" | "amount" | "unit" | "calories" | "protein" | "carbs" | "fat";
 
 function newID(): string {
@@ -62,6 +75,7 @@ export const bareInput: CSSProperties = {
 export function AddFoodSheet({
   date,
   meal,
+  caloriesLeft,
   onLog,
   onLogAll,
   onClose,
@@ -69,6 +83,8 @@ export function AddFoodSheet({
   date: Date;
   /** Which heading the ⊕ adds to. 42c preselects it from the hour. */
   meal: Meal;
+  /** What is left of the day's calories, for the recipes' "fits" mark. */
+  caloriesLeft?: number;
   onLog: (entry: NutritionEntry) => void;
   /** Several at once, from a meal scan. Falls back to one by one. */
   onLogAll?: (entries: NutritionEntry[]) => void;
@@ -85,6 +101,11 @@ export function AddFoodSheet({
   const [scanning, setScanning] = useState<Scanner | undefined>(undefined);
   const [buildingMeal, setBuildingMeal] = useState(false);
   const [editingMeal, setEditingMeal] = useState<SavedMeal | undefined>(undefined);
+  const [openRecipe, setOpenRecipe] = useState<Recipe | undefined>(undefined);
+  const lastRecipe = useRef<Recipe | undefined>(undefined);
+  if (openRecipe) lastRecipe.current = openRecipe;
+  /** Which list shows under the ways to add while nothing is searched. */
+  const [source, setSource] = useState<AddFoodSheet_Source>(AddFoodSheet_Source.recent);
   const lastScanner = useRef<Scanner | undefined>(undefined);
   if (scanning) lastScanner.current = scanning;
   const [query, setQuery] = useState("");
@@ -154,11 +175,22 @@ export function AddFoodSheet({
     </div>
   );
 
+  const isToday = isSameDay(date, new Date());
+  /** "today", or the earlier day this sheet adds to. */
+  const dayName = isToday ? "today" : isSameDay(date, addDays(new Date(), -1)) ? "yesterday" : formatEnUS(date, "EEEE d MMM");
+
   const head = (
     <HStack alignment="firstTextBaseline" spacing={SL.Space.s3} style={{ minHeight: 24, paddingBottom: 14, alignSelf: "stretch", flexShrink: 0 }}>
-      <Text as="h2" {...slTitle()} color={SL.Ink.primary}>
-        {manual ? "Enter manually" : "Add food"}
-      </Text>
+      <VStack alignment="leading" spacing={2}>
+        <Text as="h2" {...slTitle()} color={SL.Ink.primary}>
+          {manual ? "Enter manually" : "Add food"}
+        </Text>
+        {!isToday && (
+          <Text {...slMeta(SL.Weight.semibold)} color={SL.Signal.action}>
+            {`Adding to ${dayName}`}
+          </Text>
+        )}
+      </VStack>
       <Spacer minLength={SL.Space.s2} />
       <Pressable
         onPress={() => {
@@ -174,19 +206,28 @@ export function AddFoodSheet({
     </HStack>
   );
 
-  // MARK: - Without typing
+  // MARK: - Ways to add
 
-  const scanTile = (title: string, detail: string, symbol: string, action: () => void) => (
-    <SLPress scale={0.97} onPress={action} aria-label={`${title}. ${title === "Barcode" ? "Opens the camera to scan a barcode" : "Opens the meal scan"}`} style={{ flex: "1 1 0", minWidth: 0, textAlign: "left" }}>
-      <HStack spacing={SL.Space.s3} style={{ padding: SL.Space.s2, minHeight: 56, borderRadius: SL.Radius.md, background: SL.Surface.raised2 }}>
-        <div style={{ width: 36, height: 36, flexShrink: 0, borderRadius: SL.Radius.sm, background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-          <SFSymbol name={symbol} size={18} weight={600} color={SL.Signal.action} />
+  const wayTile = (title: string, detail: string, symbol: string, action: () => void, lead = false) => (
+    <SLPress key={title} scale={0.97} onPress={action} aria-label={`${title}. ${detail}`} style={{ minWidth: 0, textAlign: "left" }}>
+      <HStack
+        spacing={10}
+        style={{
+          padding: SL.Space.s2,
+          minHeight: 56,
+          borderRadius: SL.Radius.md,
+          background: SL.Surface.raised2,
+          boxShadow: `inset 0 0 0 ${SL.Metric.border}px ${lead ? colorOpacity(SL.Signal.action, 0.45) : "transparent"}`,
+        }}
+      >
+        <div style={{ width: 32, height: 32, flexShrink: 0, borderRadius: SL.Radius.sm, background: lead ? SL.Signal.action : SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
+          <SFSymbol name={symbol} size={16} weight={600} color={lead ? SL.Signal.onAction : SL.Signal.action} />
         </div>
-        <VStack alignment="leading" spacing={0} style={{ flex: "0 1 auto", minWidth: 0 }}>
-          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+        <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
+          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={1} minimumScaleFactor={0.85} style={{ maxWidth: "100%" }}>
             {title}
           </Text>
-          <Text {...slMeta()} color={SL.Ink.tertiary} lineLimit={1} style={{ maxWidth: "100%" }}>
+          <Text size={SL.TypeSize.micro} weight={SL.Weight.regular} color={SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.85} style={{ maxWidth: "100%" }}>
             {detail}
           </Text>
         </VStack>
@@ -195,12 +236,19 @@ export function AddFoodSheet({
     </SLPress>
   );
 
-  /** The two ways in that skip the keyboard: a barcode, or a photo (or a line) of the meal. */
-  const scanTools = (
-    <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingTop: SL.Space.s2, flexShrink: 0 }}>
-      {scanTile("Barcode", "Packaged food", "barcode.viewfinder", () => setScanning("barcode"))}
-      {scanTile("Scan meal", "Photo or a line", "camera.viewfinder", () => setScanning("photo"))}
-    </HStack>
+  /**
+   * The four ways in besides the search, each saying what it is for: Tally
+   * reads a line or a photo, the barcode a package, "Enter manually" is one
+   * food with your own numbers, and "Build a meal" is several ingredients
+   * kept as one meal to log again.
+   */
+  const waysToAdd = (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)", gap: SL.Space.s2, alignSelf: "stretch", paddingTop: SL.Space.s3 }}>
+      {wayTile("Ask Tally", "Say it or snap it", "sparkles", () => setScanning("photo"), true)}
+      {wayTile("Barcode", "Packaged food", "barcode.viewfinder", () => setScanning("barcode"))}
+      {wayTile("Enter manually", "Your own numbers", "square.and.pencil", () => setManual(true))}
+      {wayTile("Build a meal", "Several ingredients", "fork.knife", () => setBuildingMeal(true))}
+    </div>
   );
 
   // MARK: - Looking it up
@@ -460,35 +508,10 @@ export function AddFoodSheet({
       ? `${MealSection.title({ of: chosen })} is preselected because it's ${NumberDisplay.clock(display, new Date())}. One tap on ⊕ adds the item with this amount.`
       : `One tap on ⊕ adds the item to ${Meal.spoken(chosen)}, with this amount.`;
 
-  /** Your own meals first: a card to build one, then the ones you saved, each with what goes in it underneath. */
+  /** Your own meals: the ones you saved, each with what goes in it underneath, and the way to build another. */
   const meals = app.savedMeals;
   const mealsBlock = (
     <>
-      <SLPress
-        scale={0.98}
-        onPress={() => setBuildingMeal(true)}
-        style={{
-          marginTop: 22,
-          alignSelf: "stretch",
-          display: "flex",
-          alignItems: "center",
-          gap: SL.Space.s3,
-          padding: SL.Space.s3,
-          borderRadius: SL.Radius.lg,
-          background: SL.Signal.actionTint,
-          boxShadow: `inset 0 0 0 1px ${colorOpacity(SL.Signal.action, 0.3)}`,
-          textAlign: "left",
-        }}
-      >
-        <span style={{ width: 40, height: 40, borderRadius: SL.Radius.md, background: SL.Signal.action, display: "grid", placeItems: "center", flexShrink: 0 }}>
-          <SFSymbol name="fork.knife" size={16} weight={600} color={SL.Signal.onAction} />
-        </span>
-        <VStack alignment="leading" spacing={2} style={{ flex: "1 1 0", minWidth: 0 }}>
-          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>Build a meal</Text>
-          <Text {...slMeta()} color={SL.Ink.secondary}>Spaghetti, a bowl, a shake: add each ingredient, save it, log it again in one tap</Text>
-        </VStack>
-        <SLGlyph name="chevronRight" size={14} color={SL.Ink.tertiary} />
-      </SLPress>
       {meals.length > 0 &&
         group(
           "YOUR MEALS",
@@ -510,6 +533,31 @@ export function AddFoodSheet({
             </HStack>
           )),
         )}
+      <SLPress
+        scale={0.98}
+        onPress={() => setBuildingMeal(true)}
+        style={{
+          marginTop: meals.length === 0 ? 22 : SL.Space.s4,
+          alignSelf: "stretch",
+          display: "flex",
+          alignItems: "center",
+          gap: SL.Space.s3,
+          padding: SL.Space.s3,
+          borderRadius: SL.Radius.lg,
+          background: SL.Signal.actionTint,
+          boxShadow: `inset 0 0 0 1px ${colorOpacity(SL.Signal.action, 0.3)}`,
+          textAlign: "left",
+        }}
+      >
+        <span style={{ width: 40, height: 40, borderRadius: SL.Radius.md, background: SL.Signal.action, display: "grid", placeItems: "center", flexShrink: 0 }}>
+          <SFSymbol name="fork.knife" size={16} weight={600} color={SL.Signal.onAction} />
+        </span>
+        <VStack alignment="leading" spacing={2} style={{ flex: "1 1 0", minWidth: 0 }}>
+          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>{meals.length === 0 ? "Build your first meal" : "Build another meal"}</Text>
+          <Text {...slMeta()} color={SL.Ink.secondary}>Spaghetti, a bowl, a shake: add each ingredient, save it, log it again in one tap</Text>
+        </VStack>
+        <SLGlyph name="chevronRight" size={14} color={SL.Ink.tertiary} />
+      </SLPress>
     </>
   );
 
@@ -524,7 +572,6 @@ export function AddFoodSheet({
     const favorites = app.foodFavorites;
     return (
       <>
-        {mealsBlock}
         {favorites.length > 0 &&
           group(
             "FAVORITES",
@@ -543,7 +590,7 @@ export function AddFoodSheet({
         {often.length === 0 && recent.length === 0 && favorites.length === 0 ? (
           <>
             <Text {...slBody()} color={SL.Ink.secondary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.body }), paddingTop: 22 }}>
-              Search for a product, or enter it yourself. What you log appears here.
+              Nothing logged yet. Search, ask Tally or scan a barcode above — what you log shows up here.
             </Text>
             {ownValuesInvitation(SL.Space.s4)}
           </>
@@ -660,9 +707,16 @@ export function AddFoodSheet({
         ) : (
           <>
             {searchField}
-            {!isSearch && scanTools}
             <ScrollView style={{ flex: "1 1 0", alignSelf: "stretch" }}>
               <VStack alignment="leading" spacing={0} style={{ paddingBottom: SL.Space.s5, alignItems: "stretch" }}>
+                {!isSearch && (
+                  <>
+                    {waysToAdd}
+                    <div style={{ paddingTop: SL.Space.s5, display: "flex", flexDirection: "column" }}>
+                      <SourceTabs selection={{ value: source, set: setSource }} />
+                    </div>
+                  </>
+                )}
                 {note !== undefined && (
                   <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...footnoteStyle, paddingTop: SL.Space.s3 }}>
                     {note}
@@ -681,8 +735,14 @@ export function AddFoodSheet({
                   </>
                 ) : isSearch ? (
                   ownValuesInvitation(SL.Space.s4)
-                ) : (
+                ) : source === AddFoodSheet_Source.recent ? (
                   memory
+                ) : source === AddFoodSheet_Source.meals ? (
+                  mealsBlock
+                ) : (
+                  <div style={{ paddingTop: SL.Space.s3, display: "flex", flexDirection: "column" }}>
+                    <RecipeList meal={chosen} caloriesLeft={caloriesLeft} display={display} onOpen={setOpenRecipe} />
+                  </div>
                 )}
               </VStack>
             </ScrollView>
@@ -710,6 +770,28 @@ export function AddFoodSheet({
             }}
             onDelete={undefined}
             onClose={() => setBuildingMeal(false)}
+          />
+        )}
+      </Sheet>
+
+      <Sheet isPresented={openRecipe !== undefined} onDismiss={() => setOpenRecipe(undefined)}>
+        {lastRecipe.current && (
+          <RecipeSheet
+            key={lastRecipe.current.id}
+            recipe={lastRecipe.current}
+            display={display}
+            meal={chosen}
+            caloriesLeft={caloriesLeft}
+            onLog={(meal, servings) => {
+              const recipe = lastRecipe.current;
+              setOpenRecipe(undefined);
+              if (recipe) onLog(Recipe.entry(recipe, { id: newID(), date, meal, servings }));
+            }}
+            onSave={() => {
+              const recipe = lastRecipe.current;
+              if (recipe) app.saveMeal(savedMealFromRecipe(recipe));
+            }}
+            onClose={() => setOpenRecipe(undefined)}
           />
         )}
       </Sheet>
@@ -825,6 +907,55 @@ function OwnField({
           </Text>
         )}
       </HStack>
+    </div>
+  );
+}
+
+/** Recent, My meals, Recipes: one raised pill on the one showing. */
+export function SourceTabs({ selection }: { selection: Binding<AddFoodSheet_Source> }) {
+  const reduceMotion = useReduceMotion();
+  return (
+    <div
+      role="tablist"
+      aria-label="Show"
+      style={{
+        display: "flex",
+        flexDirection: "row",
+        padding: 4,
+        minHeight: SL.Space.hitMin,
+        alignSelf: "stretch",
+        flexShrink: 0,
+        borderRadius: SL.Radius.pill,
+        background: SL.Surface.ground,
+        boxShadow: `inset 0 0 0 ${SL.Metric.border}px ${SL.Surface.hairline}`,
+      }}
+    >
+      {AddFoodSheet_Source.allCases.map((item) => {
+        const on = item === selection.value;
+        return (
+          <Pressable
+            key={item}
+            role="tab"
+            aria-selected={on}
+            onPress={() => selection.set(item)}
+            style={{
+              flex: "1 1 0",
+              minWidth: 0,
+              minHeight: 34,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: SL.Radius.pill,
+              background: on ? SL.Surface.hairlineStrong : "transparent",
+              transition: reduceMotion ? "none" : `background-color ${spring(0.3, 0.85)}`,
+            }}
+          >
+            <Text {...slMeta(on ? SL.Weight.semibold : SL.Weight.regular)} color={on ? SL.Ink.primary : SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.8}>
+              {item}
+            </Text>
+          </Pressable>
+        );
+      })}
     </div>
   );
 }

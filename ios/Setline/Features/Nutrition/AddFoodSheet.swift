@@ -21,6 +21,8 @@ struct AddFoodSheet: View {
     let date: Date
     /// Which heading the ⊕ adds to. 42c preselects it from the hour.
     let meal: Meal
+    /// What is left of the day's calories, for the recipes' "fits" mark.
+    var caloriesLeft: Double? = nil
     let onLog: (NutritionEntry) -> Void
     /// Several at once, from a meal scan. Falls back to one by one.
     var onLogAll: (([NutritionEntry]) -> Void)? = nil
@@ -51,18 +53,30 @@ struct AddFoodSheet: View {
     @FocusState private var focused: Field?
     @State private var buildingMeal = false
     @State private var editingMeal: SavedMeal?
+    @State private var openRecipe: Recipe?
+    /// Which list shows under the ways to add while nothing is searched.
+    @State private var source: Source = .recent
+
+    enum Source: String, CaseIterable, Identifiable {
+        case recent = "Recent"
+        case meals = "My meals"
+        case recipes = "Recipes"
+        var id: String { rawValue }
+    }
 
     private enum Field: Hashable { case query, name, amount, unit, calories, protein, carbs, fat }
 
     init(
         date: Date,
         meal: Meal,
+        caloriesLeft: Double? = nil,
         onLog: @escaping (NutritionEntry) -> Void,
         onLogAll: (([NutritionEntry]) -> Void)? = nil,
         onClose: @escaping () -> Void
     ) {
         self.date = date
         self.meal = meal
+        self.caloriesLeft = caloriesLeft
         self.onLog = onLog
         self.onLogAll = onLogAll
         self.onClose = onClose
@@ -84,9 +98,12 @@ struct AddFoodSheet: View {
                 .scrollDismissesKeyboard(.interactively)
             } else {
                 searchField.padding(.top, SL.Space.s3)
-                if !isSearch { scanTools.padding(.top, SL.Space.s2) }
                 ScrollView {
                     VStack(alignment: .leading, spacing: 0) {
+                        if !isSearch {
+                            waysToAdd.padding(.top, SL.Space.s3)
+                            SourceTabs(selection: $source).padding(.top, SL.Space.s5)
+                        }
                         if let note {
                             Text(note)
                                 .slMeta()
@@ -126,7 +143,13 @@ struct AddFoodSheet: View {
                         } else if isSearch {
                             ownValuesInvitation.padding(.top, SL.Space.s4)
                         } else {
-                            memory
+                            switch source {
+                            case .recent: memory
+                            case .meals: mealsBlock
+                            case .recipes:
+                                RecipeList(meal: chosen, caloriesLeft: caloriesLeft, display: app.display) { openRecipe = $0 }
+                                    .padding(.top, SL.Space.s3)
+                            }
                         }
                     }
                     .padding(.bottom, SL.Space.s5)
@@ -182,6 +205,15 @@ struct AddFoodSheet: View {
                 if log { onLog(meal.entry(id: Self.newID(), on: date, meal: chosen)) }
             }, onDelete: nil, onClose: { buildingMeal = false })
         }
+        .sheet(item: $openRecipe) { recipe in
+            RecipeSheet(recipe: recipe, display: app.display, meal: chosen, caloriesLeft: caloriesLeft, onLog: { meal, servings in
+                openRecipe = nil
+                onLog(recipe.entry(id: Self.newID(), date: date, meal: meal, servings: servings))
+            }, onSave: {
+                app.saveMeal(SavedMeal(recipe: recipe))
+            }, onClose: { openRecipe = nil })
+            .presentationDragIndicator(.visible)
+        }
         .sheet(item: $editingMeal) { meal in
             MealBuilderSheet(meal: meal, mealTime: chosen, onSave: { saved, log in
                 app.saveMeal(saved)
@@ -231,12 +263,26 @@ struct AddFoodSheet: View {
             .accessibilityHidden(true)
     }
 
+    /// "Today", or the earlier day this sheet adds to.
+    private var dayName: String {
+        Calendar.current.isDateInToday(date) ? "today"
+            : Calendar.current.isDateInYesterday(date) ? "yesterday"
+            : date.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+    }
+
     private var head: some View {
         HStack(alignment: .firstTextBaseline, spacing: SL.Space.s3) {
-            Text(manual ? "Enter manually" : "Add food")
-                .slTitle()
-                .foregroundStyle(SL.Ink.primary)
-                .accessibilityAddTraits(.isHeader)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(manual ? "Enter manually" : "Add food")
+                    .slTitle()
+                    .foregroundStyle(SL.Ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                if !Calendar.current.isDateInToday(date) {
+                    Text("Adding to \(dayName)")
+                        .slMeta(SL.Weight.semibold)
+                        .foregroundStyle(SL.Signal.action)
+                }
+            }
             Spacer(minLength: SL.Space.s2)
             Button {
                 if manual { manual = false } else { onClose() }
@@ -252,38 +298,48 @@ struct AddFoodSheet: View {
         .padding(.bottom, 14)
     }
 
-    // MARK: - Without typing
+    // MARK: - Ways to add
 
-    /// The two ways in that skip the keyboard: a barcode, or a photo (or a
-    /// line) of the meal. Quiet tiles beside each other, under the search.
-    private var scanTools: some View {
-        HStack(spacing: SL.Space.s2) {
-            scanTile("Barcode", detail: "Packaged food", symbol: "barcode.viewfinder") { scanning = .barcode }
-            scanTile("Scan meal", detail: "Photo or a line", symbol: "camera.viewfinder") { scanning = .photo }
+    /// The four ways in besides the search, each saying what it is for:
+    /// Tally reads a line or a photo, the barcode a package, "Enter manually"
+    /// is one food with your own numbers, and "Build a meal" is several
+    /// ingredients kept as one meal to log again.
+    private var waysToAdd: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: SL.Space.s2), GridItem(.flexible())], spacing: SL.Space.s2) {
+            wayTile("Ask Tally", detail: "Say it or snap it", symbol: "sparkles", lead: true) { scanning = .photo }
+            wayTile("Barcode", detail: "Packaged food", symbol: "barcode.viewfinder") { scanning = .barcode }
+            wayTile("Enter manually", detail: "Your own numbers", symbol: "square.and.pencil") { manual = true }
+            wayTile("Build a meal", detail: "Several ingredients", symbol: "fork.knife") { buildingMeal = true }
         }
     }
 
-    private func scanTile(_ title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
+    private func wayTile(_ title: String, detail: String, symbol: String, lead: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: SL.Space.s3) {
+            HStack(spacing: 10) {
                 Image(systemName: symbol)
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(SL.Signal.action)
-                    .frame(width: 36, height: 36)
-                    .background(RoundedRectangle(cornerRadius: SL.Radius.sm, style: .continuous).fill(SL.Signal.actionTint))
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(title).slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
-                    Text(detail).slMeta().foregroundStyle(SL.Ink.tertiary).lineLimit(1)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(lead ? SL.Signal.onAction : SL.Signal.action)
+                    .frame(width: 32, height: 32)
+                    .background(RoundedRectangle(cornerRadius: SL.Radius.sm, style: .continuous).fill(lead ? SL.Signal.action : SL.Signal.actionTint))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary).lineLimit(1).minimumScaleFactor(0.85)
+                    Text(detail).font(.sl(SL.TypeSize.micro, SL.Weight.regular)).foregroundStyle(SL.Ink.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.85)
                 }
                 Spacer(minLength: 0)
             }
             .padding(SL.Space.s2)
-            .frame(maxWidth: .infinity, minHeight: 56)
+            .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
+            .overlay(
+                RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
+                    .strokeBorder(lead ? SL.Signal.action.opacity(0.45) : .clear, lineWidth: SL.Metric.border)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(SLPressStyle(scale: 0.97))
-        .accessibilityHint(title == "Barcode" ? "Opens the camera to scan a barcode" : "Opens the meal scan")
+        .accessibilityElement(children: .combine)
+        .accessibilityHint(detail)
     }
 
     // MARK: - Looking it up
@@ -377,7 +433,6 @@ struct AddFoodSheet: View {
             .filter { entry in !often.contains { $0.name.lowercased() == entry.name.lowercased() } }
 
         let favorites = app.foodFavorites
-        mealsBlock
         if !favorites.isEmpty {
             group("FAVORITES", top: 18) {
                 ForEach(favorites) { favorite in
@@ -394,7 +449,7 @@ struct AddFoodSheet: View {
             }
         }
         if often.isEmpty && recent.isEmpty && favorites.isEmpty {
-            Text("Search for a product, or enter it yourself. What you log appears here.")
+            Text("Nothing logged yet. Search, ask Tally or scan a barcode above — what you log shows up here.")
                 .slBody()
                 .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.body)
                 .fixedSize(horizontal: false, vertical: true)
@@ -426,10 +481,18 @@ struct AddFoodSheet: View {
         }
     }
 
-    /// Your own meals first: a card to build one, then the ones you saved,
-    /// each with what goes in it underneath.
+    /// Your own meals: the ones you saved, each with what goes in it
+    /// underneath, and the way to build another.
     @ViewBuilder
     private var mealsBlock: some View {
+        let meals = app.savedMeals
+        if !meals.isEmpty {
+            group("YOUR MEALS", top: 18) {
+                ForEach(meals) { meal in
+                    mealRow(meal)
+                }
+            }
+        }
         Button { buildingMeal = true } label: {
             HStack(spacing: SL.Space.s3) {
                 Image(systemName: "fork.knife")
@@ -438,7 +501,7 @@ struct AddFoodSheet: View {
                     .frame(width: 40, height: 40)
                     .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Signal.action))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Build a meal").slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
+                    Text(meals.isEmpty ? "Build your first meal" : "Build another meal").slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
                     Text("Spaghetti, a bowl, a shake: add each ingredient, save it, log it again in one tap")
                         .slMeta()
                         .foregroundStyle(SL.Ink.secondary)
@@ -457,15 +520,7 @@ struct AddFoodSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SLPressStyle(scale: 0.98))
-        .padding(.top, 22)
-        let meals = app.savedMeals
-        if !meals.isEmpty {
-            group("YOUR MEALS", top: 18) {
-                ForEach(meals) { meal in
-                    mealRow(meal)
-                }
-            }
-        }
+        .padding(.top, meals.isEmpty ? 22 : SL.Space.s4)
     }
 
     private func mealRow(_ meal: SavedMeal) -> some View {
@@ -854,6 +909,44 @@ struct AddFoodSheet: View {
 
     private static func newID() -> String {
         "food-\(Int(Date().timeIntervalSince1970 * 1000))"
+    }
+}
+
+/// Recent, My meals, Recipes: one raised pill on the one showing.
+struct SourceTabs: View {
+    @Binding var selection: AddFoodSheet.Source
+    @Namespace private var pill
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(AddFoodSheet.Source.allCases) { item in
+                let on = item == selection
+                Button {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.85)) { selection = item }
+                } label: {
+                    Text(item.rawValue)
+                        .slMeta(on ? SL.Weight.semibold : SL.Weight.regular)
+                        .foregroundStyle(on ? SL.Ink.primary : SL.Ink.secondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 34)
+                        .background {
+                            if on {
+                                Capsule().fill(SL.Surface.hairlineStrong)
+                                    .matchedGeometryEffect(id: "pill", in: pill)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? [.isSelected, .isButton] : .isButton)
+            }
+        }
+        .padding(4)
+        .background(Capsule().fill(SL.Surface.ground))
+        .overlay(Capsule().strokeBorder(SL.Surface.hairline, lineWidth: SL.Metric.border))
+        .frame(minHeight: SL.Space.hitMin)
     }
 }
 

@@ -118,3 +118,27 @@ test("NumberInputTests.testWhatTheFieldIsWorth", () => {
   assertEqual(NumberInput.value(""), 0);
   assertEqual(NumberInput.value("abc"), 0);
 });
+
+test("testAnItemAddedToAnEarlierDaySaysItsMealsUsualTime", () => {
+  const now = new Date(2026, 11, 2, 21, 15);
+  const yesterday = new Date(2026, 11, 1, 21, 15);
+  assertEqual(Meal.moment(Meal.lunch, { on: now, now }).getTime(), now.getTime());
+  const lunch = Meal.moment(Meal.lunch, { on: yesterday, now });
+  assertEqual(lunch.getHours(), 12);
+  assertEqual(lunch.getMinutes(), 30);
+  assertEqual(lunch.getDate(), 1);
+
+  const entry = NutritionEntry.make({ id: "a", date: "2026-12-02", meal: Meal.ontbijt, name: "Oats",
+    calories: 300, protein: 10, carbs: 50, fat: 6, amount: 80, unit: "g", loggedAt: now });
+  const moved = NutritionEntry.moved(entry, { to: yesterday, now });
+  assertEqual(moved.date, "2026-12-01");
+  assertEqual(moved.id, "a");
+  assertEqual(moved.loggedAt?.getHours(), 8);
+  assertEqual(NutritionEntry.moved(entry, { to: now, now }), entry);
+
+  const renamed = NutritionEntry.with(entry, { name: "Porridge", calories: 320 });
+  assertEqual(renamed.name, "Porridge");
+  assertEqual(renamed.calories, 320);
+  assertEqual(renamed.protein, 10);
+  assertEqual(renamed.amount, 80);
+});

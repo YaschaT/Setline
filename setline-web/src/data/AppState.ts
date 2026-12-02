@@ -44,7 +44,7 @@ import { SubstitutionRanker, type SwapContext, type RankedAlternative } from "..
 import { NutritionDay } from "../core/Nutrition/NutritionDay";
 import { NutritionHistory } from "../core/Nutrition/NutritionHistory";
 import type { FoodSearchOutcome } from "../core/Nutrition/FoodSearch";
-import { FavoriteFood, type FoodScanRequest } from "../core/Nutrition/FoodLookup";
+import { FavoriteFood, FoodScanAnswer, type FoodScanRequest } from "../core/Nutrition/FoodLookup";
 import { SavedMeal } from "../core/Nutrition/SavedMeal";
 import { CheckInStore } from "../core/Photos/CheckInStore";
 import { ProfileStore } from "../core/Photos/ProfileStore";
@@ -1034,6 +1034,13 @@ export class AppState {
   // MARK: - Food without typing
 
   async scanMeal(request: FoodScanRequest): Promise<MealScanService_Outcome> {
+    // `?fakeMealScan=<answer json>` stands in for the server (-SetlineFakeMealScan).
+    // A production build reads none of it.
+    const fake = import.meta.env.DEV ? new URLSearchParams(location.search).get("fakeMealScan") : null;
+    if (fake) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      return { kind: "answer", value: FoodScanAnswer.decode(JSON.parse(fake)) };
+    }
     return this.mealScan.scan(request, { auth: this.auth });
   }
 

@@ -2,7 +2,7 @@ import type { NutritionTargets } from "../Domain/Model";
 import { Schedule } from "../Engine/Schedule";
 import type { JSONValue } from "../Legacy/JSONValue";
 import { LegacyAdapter } from "../Legacy/LegacyAdapter";
-import { addDays, hourOf } from "../Support/calendar";
+import { addDays, hourOf, isSameDay, settingTime } from "../Support/calendar";
 import { formatF } from "../Support/nutrition";
 import { rounded } from "../Support/swift";
 
@@ -131,6 +131,36 @@ export const NutritionEntry = {
     });
   },
 
+  /**
+   * The same item with its own words and numbers written over — what the
+   * item sheet saves when the reader types instead of stepping.
+   */
+  with(self: NutritionEntry, a: {
+    name?: string; calories?: number; protein?: number; carbs?: number; fat?: number; amount?: number; unit?: string;
+  }): NutritionEntry {
+    return NutritionEntry.make({
+      id: self.id, date: self.date, meal: self.meal, name: a.name ?? self.name,
+      calories: a.calories ?? self.calories, protein: a.protein ?? self.protein,
+      carbs: a.carbs ?? self.carbs, fat: a.fat ?? self.fat,
+      amount: a.amount ?? self.amount, unit: a.unit ?? self.unit, loggedAt: self.loggedAt,
+    });
+  },
+
+  /**
+   * The same item on another day. An item moved to a day that is not
+   * today says it was eaten at its meal's usual time there.
+   */
+  moved(self: NutritionEntry, a: { to: Date; now?: Date }): NutritionEntry {
+    const key = Schedule.dateKey(a.to);
+    if (key === self.date) return self;
+    const heading = Meal.fromRawValue(self.meal) ?? Meal.snack;
+    return NutritionEntry.make({
+      id: self.id, date: key, meal: self.meal, name: self.name,
+      calories: self.calories, protein: self.protein, carbs: self.carbs, fat: self.fat,
+      amount: self.amount, unit: self.unit, loggedAt: Meal.moment(heading, { on: a.to, now: a.now }),
+    });
+  },
+
   json(self: NutritionEntry): JSONValue {
     const object: { [key: string]: JSONValue } = {
       id: self.id,
@@ -197,6 +227,29 @@ export const Meal = {
   /** How a sentence names it: "Add to dinner". */
   spoken(self: Meal): string {
     return Meal.label(self).toLowerCase();
+  },
+
+  /** The hour this meal is usually eaten at. */
+  usualTime(self: Meal): { hour: number; minute: number } {
+    switch (self) {
+      case "Ontbijt": return { hour: 8, minute: 0 };
+      case "Lunch": return { hour: 12, minute: 30 };
+      case "Pre-workout": return { hour: 17, minute: 0 };
+      case "Avondeten": return { hour: 19, minute: 0 };
+      case "Snack": return { hour: 16, minute: 0 };
+    }
+  },
+
+  /**
+   * When an item added now to `on` was eaten: now, when the day is today;
+   * on any other day, that day at this meal's usual time — the clock says
+   * nothing about a day that is already over.
+   */
+  moment(self: Meal, a: { on: Date; now?: Date }): Date {
+    const now = a.now ?? new Date();
+    if (isSameDay(a.on, now)) return now;
+    const time = Meal.usualTime(self);
+    return settingTime(a.on, time.hour, time.minute, 0);
   },
 
   /**

@@ -2,12 +2,13 @@ import SwiftUI
 import UIKit
 import SetlineCore
 
-/// Redesign 1c · Voeding.
+/// Nutrition, a day at a time.
 ///
-/// What is left to eat is the one loud number, in the card at the top with the
-/// one action beside it. Under it the day's macros against their targets, and
-/// then what was eaten: one row per item, with when, which meal and what it
-/// cost. Tapping a row opens the item; a swipe offers to take it off the day.
+/// A strip of days on top picks the day the whole screen is about — today,
+/// or any day of the last five weeks, which can be added to and corrected
+/// like today. Under it the day against its goal ("1,240 / 3,100 kcal", what
+/// is left, protein), then its four meals, open, each with its own ⊕ at any
+/// hour. Tapping an item opens it to change anything; a swipe deletes it.
 ///
 /// Amber appears once, and only when the account's own log earns it: two or
 /// more whole days in a row under the protein target.
@@ -15,8 +16,6 @@ struct NutritionHomeView: View {
     @Environment(AppState.self) private var app
     /// The avatar's way to Account, as on Training.
     var onAccount: () -> Void = {}
-    /// The likely meal's ring breathes, like today's on Training.
-    @State private var breathes = false
     /// The protein goal's moment has played for this date.
     @AppStorage("setline.nutrition.proteinCelebrated") private var proteinCelebrated = ""
     @State private var proteinPops = 0
@@ -42,7 +41,6 @@ struct NutritionHomeView: View {
         case add(Meal)
         case edit(NutritionEntry)
         case targets
-        case recipe(Recipe)
         case plan
 
         var id: String {
@@ -50,23 +48,18 @@ struct NutritionHomeView: View {
             case .add(let meal): return "add-\(meal.rawValue)"
             case .edit(let entry): return "edit-\(entry.id)"
             case .targets: return "targets"
-            case .recipe(let recipe): return "recipe-\(recipe.id)"
             case .plan: return "plan"
             }
         }
     }
     /// The row whose delete is showing, by entry id. One at a time.
     @State private var swiped: String?
-    /// The day the food log shows, by date key; nil is today.
+    /// The day the screen shows, by date key; nil is today.
     @State private var diaryDay: String?
     @AppStorage(NutritionReminders.mealsKey) private var mealReminders = false
     /// The offer to switch reminders on, once answered, isn't made again.
     @AppStorage("setline.reminders.offered") private var remindersOffered = false
     @State private var remindersDenied = false
-
-    /// The meals opened in the food log. Closed by default: the totals say
-    /// enough until a meal is looked into.
-    @State private var openMeals: Set<String> = []
 
     struct Toast: Identifiable {
         let id = UUID()
@@ -75,6 +68,26 @@ struct NutritionHomeView: View {
     }
 
     private var day: NutritionDay { app.nutrition(on: now) }
+
+    /// How far back the strip reaches: five weeks.
+    private static let daysBack = 35
+
+    private var isToday: Bool { diaryDay == nil }
+
+    /// The picked earlier day, when one is picked.
+    private var shownPast: NutritionHistory.Day? {
+        guard let diaryDay else { return nil }
+        return history.days.first { $0.id == diaryDay }
+    }
+
+    /// The day on screen: today, or the one picked in the strip.
+    private var shown: NutritionDay { shownPast?.summary ?? day }
+
+    /// The day as a date: now for today, the start of a picked day.
+    private var selectedDate: Date { shownPast?.date ?? now }
+
+    /// Where something added now lands: this moment today, or the picked day.
+    private var addDate: Date { isToday ? Date() : selectedDate }
 
     /// What the hour suggests. The sheet opens there, one tap from any other
     /// meal.
@@ -91,7 +104,7 @@ struct NutritionHomeView: View {
     /// while reminders are off, the app offers them once.
     @ViewBuilder
     private var mealNudge: some View {
-        if let missing = MealWindow.missing(entries: app.nutritionEntries, now: now) {
+        if isToday, let missing = MealWindow.missing(entries: app.nutritionEntries, now: now) {
             HStack(spacing: SL.Space.s3) {
                 Image(systemName: "bell.badge.fill")
                     .font(.system(size: 16, weight: .semibold))
@@ -102,7 +115,7 @@ struct NutritionHomeView: View {
                     Text("\(missing.label) isn't logged yet")
                         .slBody(SL.Weight.semibold)
                         .foregroundStyle(SL.Ink.primary)
-                    Text(missing.endHour >= 24 ? "Dinner and snacks count until midnight" : "Your \(missing.label.lowercased()) window closes at \(missing.endHour):00")
+                    Text("Log it now, or any time later — no meal closes.")
                         .slMeta()
                         .foregroundStyle(SL.Ink.secondary)
                 }
@@ -125,7 +138,7 @@ struct NutritionHomeView: View {
             .background(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous).fill(SL.Surface.raised))
             .overlay(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous).strokeBorder(SL.Signal.attention.opacity(0.35), lineWidth: 1))
             .accessibilityElement(children: .contain)
-        } else if !mealReminders, !remindersOffered {
+        } else if isToday, !mealReminders, !remindersOffered {
             HStack(alignment: .top, spacing: SL.Space.s3) {
                 Image(systemName: "bell.fill")
                     .font(.system(size: 15, weight: .semibold))
@@ -192,14 +205,16 @@ struct NutritionHomeView: View {
         ScrollView {
             // 24 between sections, 8 from a section's head to its card.
             VStack(alignment: .leading, spacing: SL.Space.s6) {
-                // Today, then what it was made of, then ideas for what is
+                // The day, then what it was made of, then ideas for what is
                 // still missing — Training's order: now, done, next.
-                hero
+                VStack(alignment: .leading, spacing: SL.Space.s3) {
+                    dayStrip
+                    hero
+                }
                 mealNudge
-                planCard
-                foodLog
+                mealsSection
                 ideasSection
-                RecipesSection(display: app.display, initial: likely) { sheet = .recipe($0) }
+                planCard
             }
             .padding(.horizontal, SL.Space.gutterSession)
             .padding(.top, SL.Metric.tabContentTop)
@@ -232,7 +247,7 @@ struct NutritionHomeView: View {
         .sheet(item: $sheet, onDismiss: { planRevision += 1 }) { which in
             switch which {
             case .add(let meal):
-                AddFoodSheet(date: now, meal: meal, onLog: { entry in
+                AddFoodSheet(date: addDate, meal: meal, caloriesLeft: shown.hasTarget ? shown.remaining : nil, onLog: { entry in
                     sheet = nil
                     add(entry)
                 }, onLogAll: { entries in
@@ -259,14 +274,6 @@ struct NutritionHomeView: View {
                         add(FoodMemory.repeated(again, on: moment, meal: Meal.likely(at: moment)))
                     }
                 )
-            case .recipe(let recipe):
-                RecipeSheet(recipe: recipe, display: app.display, onLog: { meal in
-                    sheet = nil
-                    let moment = Date()
-                    now = moment
-                    add(recipe.entry(id: "food-\(Int(moment.timeIntervalSince1970 * 1000))", date: moment, meal: meal))
-                }, onClose: { sheet = nil })
-                .presentationDragIndicator(.visible)
             case .plan:
                 NutritionPlanSheet(onClose: {
                     sheet = nil
@@ -300,8 +307,8 @@ struct NutritionHomeView: View {
     /// it was passed, in amber. Without a target there is nothing to count
     /// down from, so the loud number is what the day has come to.
     private var over: Double {
-        guard day.hasTarget, let target = day.targets?.calories else { return 0 }
-        return max(0, day.calories - Double(target))
+        guard shown.hasTarget, let target = shown.targets?.calories else { return 0 }
+        return max(0, shown.calories - Double(target))
     }
 
     // MARK: - The head
@@ -309,71 +316,99 @@ struct NutritionHomeView: View {
     /// Training's head, so the tabs read as one app: the avatar to Account,
     /// the tab's name and the date, and one round button — here the targets.
     private var header: some View {
-        SLTabHeader(title: "Nutrition", subtitle: SLDateText.long(now), onAccount: onAccount) {
+        SLTabHeader(title: "Nutrition", subtitle: SLDateText.long(selectedDate), onAccount: onAccount) {
             SLHeaderButton(glyph: .target, label: "Daily targets") { sheet = .targets }
         }
     }
 
     // MARK: - The day
 
-    private var proteinTarget: Double { day.target(for: .protein) }
-    private var proteinEaten: Double { day.total(of: .protein) }
+    private var proteinTarget: Double { shown.target(for: .protein) }
+    private var proteinEaten: Double { shown.total(of: .protein) }
     private var proteinMet: Bool { proteinTarget > 0 && proteinEaten >= proteinTarget }
 
-    /// Training's card, read for food: the number first, the day's four
-    /// meals as its marks, the macros as its stat row, and the one action.
-    /// Protein is the goal the day is won by — the ring beside the number
-    /// fills toward it, and meeting it lights the card.
+    /// "1,860 kcal left" today; on a day that is over, how it ended.
+    private var leftLine: String {
+        guard shown.hasTarget else { return "Set a daily goal" }
+        if over > 0 { return "\(app.display.whole(Decimal(over))) kcal over" }
+        if isToday { return "\(app.display.whole(Decimal(shown.remaining))) kcal left" }
+        return shown.remaining == 0 ? "Goal reached" : "\(app.display.whole(Decimal(shown.remaining))) kcal under"
+    }
+
+    private var proteinLine: String? {
+        guard proteinTarget > 0 else { return nil }
+        if proteinMet { return "Protein goal hit" }
+        let left = app.display.whole(Decimal(max(0, proteinTarget - proteinEaten)))
+        return isToday ? "\(left) g protein to go" : "\(left) g protein short"
+    }
+
+    /// The day against its goal, as people read a fuel gauge: what was eaten
+    /// over the goal ("1,240 / 3,100 kcal"), the bar between them, and what
+    /// is left under it. Protein is the goal the day is won by — the ring
+    /// beside the number fills toward it, and meeting it lights the card.
     private var hero: some View {
+        let target = Double(shown.targets?.calories ?? 0)
+        let eaten = shown.calories
         let isOver = over > 0
-        let value = !day.hasTarget ? day.calories : isOver ? over : day.remaining
-        let unit = !day.hasTarget ? "kcal today" : isOver ? "kcal over" : "kcal left"
-        let proteinLeft = max(0, proteinTarget - proteinEaten)
-        let nudge: String = {
-            if !day.hasTarget { return "Set a target to count down" }
-            if proteinMet { return "Protein goal hit" }
-            if proteinTarget > 0 { return "\(app.display.whole(Decimal(proteinLeft))) g protein to go" }
-            return "of \(app.display.whole(Decimal(day.targets?.calories ?? 0))) kcal"
-        }()
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .bottom, spacing: SL.Space.s3) {
+            heroEyebrow
+
+            HStack(alignment: .center, spacing: SL.Space.s3) {
                 Button { sheet = .targets } label: {
-                    HStack(alignment: .bottom, spacing: SL.Space.s3) {
-                        Text(app.display.whole(Decimal(value)))
-                            .font(.slCapped(64, SL.Weight.bold, maxScale: 1.2, relativeTo: .largeTitle))
-                            .tracking(-2)
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(app.display.whole(Decimal(eaten)))
+                            .font(.slCapped(52, SL.Weight.bold, maxScale: 1.2, relativeTo: .largeTitle))
+                            .tracking(-1.5)
                             .monospacedDigit()
                             .foregroundStyle(isOver ? SL.Signal.attention : SL.Ink.primary)
-                            .contentTransition(.numericText(value: value))
+                            .contentTransition(.numericText(value: eaten))
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
-                            .padding(.vertical, -8)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(unit)
-                                .slLead(SL.Weight.semibold)
-                                .foregroundStyle(SL.Ink.primary)
-                            HStack(spacing: 4) {
-                                if proteinMet { SLGlyph(name: .check, size: 12) }
-                                Text(nudge).slMeta(SL.Weight.semibold).slNumerals()
-                            }
-                            .foregroundStyle(proteinMet ? SL.Signal.action : SL.Ink.secondary)
-                        }
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 2)
+                        Text(shown.hasTarget ? "/ \(app.display.whole(Decimal(target))) kcal" : "kcal eaten")
+                            .slLead(SL.Weight.medium)
+                            .slNumerals()
+                            .foregroundStyle(SL.Ink.secondary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.7)
                         Spacer(minLength: 0)
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .animation(reduceMotion ? nil : .snappy, value: value)
+                .animation(reduceMotion ? nil : .snappy, value: eaten)
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(app.display.kcal(Decimal(value))) \(unit.replacingOccurrences(of: "kcal ", with: "")). \(nudge).")
+                .accessibilityLabel(shown.hasTarget
+                    ? "\(app.display.whole(Decimal(eaten))) of \(app.display.kcal(Decimal(target))) eaten. \(leftLine)."
+                    : "\(app.display.kcal(Decimal(eaten))) eaten. \(leftLine).")
                 .accessibilityHint("Opens your daily targets")
 
                 if proteinTarget > 0 { proteinRing }
             }
+            .padding(.top, SL.Space.s1)
 
-            mealMarks.padding(.top, SL.Space.s5)
+            if shown.hasTarget {
+                SLBar(fraction: shown.consumed, height: 8, fill: isOver ? SL.Signal.attention : SL.Signal.action)
+                    .padding(.top, SL.Space.s3)
+            }
+
+            HStack(spacing: SL.Space.s2) {
+                Text(leftLine)
+                    .slBody(SL.Weight.semibold)
+                    .slNumerals()
+                    .foregroundStyle(isOver ? SL.Signal.attention : shown.hasTarget ? SL.Signal.action : SL.Ink.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: SL.Space.s2)
+                if let proteinLine {
+                    HStack(spacing: 4) {
+                        if proteinMet { SLGlyph(name: .check, size: 12) }
+                        Text(proteinLine).slMeta(SL.Weight.semibold).slNumerals().lineLimit(1)
+                    }
+                    .foregroundStyle(proteinMet ? SL.Signal.action : SL.Ink.secondary)
+                }
+            }
+            .padding(.top, SL.Space.s2)
+            .accessibilityElement(children: .combine)
 
             Rectangle()
                 .fill(proteinMet ? SL.Signal.action.opacity(0.18) : SL.Surface.hairline)
@@ -389,19 +424,16 @@ struct NutritionHomeView: View {
                 // yesterday's date.
                 let moment = Date()
                 now = moment
-                sheet = .add(Meal.likely(at: moment))
+                sheet = .add(heroMeal)
             } label: {
                 HStack(spacing: 10) {
                     SLGlyph(name: .plus, size: 16)
-                    // "Log lunch" until lunch has something in it; then
-                    // what the tap does is add to it.
-                    Text(day.sections.first { $0.meal == likely }?.isEmpty == false
-                         ? "Add to \(likely.spoken)" : "Log \(likely.spoken)")
+                    Text(heroAction)
                 }
             }
             .buttonStyle(SLPrimaryButtonStyle())
             .padding(.top, SL.Space.s5)
-            .accessibilityHint("Opens on \(likely.spoken)")
+            .accessibilityHint("Opens on \(heroMeal.spoken)")
         }
         .padding(SL.Space.s5)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -421,16 +453,62 @@ struct NutritionHomeView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: proteinMet)
         .sensoryFeedback(.success, trigger: proteinPops)
         .onChange(of: proteinMet, initial: true) { _, met in
+            // Only today's goal is celebrated: an old day looked at again
+            // has nothing new to cheer.
             let key = Schedule.dateKey(now)
-            guard met, proteinCelebrated != key else { return }
+            guard met, isToday, proteinCelebrated != key else { return }
             proteinCelebrated = key
             proteinPops += 1
             SLSound.chime.play()
         }
-        .onAppear {
-            guard !reduceMotion, !breathes else { return }
-            withAnimation(.easeOut(duration: 1.6).repeatForever(autoreverses: false).delay(0.8)) { breathes = true }
+    }
+
+    /// Which day the card is about, and the way back to today from another.
+    private var heroEyebrow: some View {
+        HStack(spacing: SL.Space.s2) {
+            Text(isToday ? "TODAY" : selectedDate.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)).uppercased())
+                .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                .tracking(SL.TypeSize.micro * 0.08)
+                .foregroundStyle(SL.Ink.secondary)
+                .lineLimit(1)
+            if let past = shownPast, past.onTarget {
+                flagChip("On target", ink: SL.Signal.recovery)
+            }
+            Spacer(minLength: 0)
+            if !isToday {
+                Button {
+                    withAnimation(.easeOut(duration: SL.Motion.base)) { diaryDay = nil }
+                } label: {
+                    HStack(spacing: 2) {
+                        Text("Back to today")
+                        SLGlyph(name: .chevronRight, size: 11, fixed: true)
+                    }
+                    .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
+                    .foregroundStyle(SL.Signal.action)
+                    .frame(minHeight: 32)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
+        .frame(minHeight: 32)
+    }
+
+    /// Today: the meal the clock suggests. Another day: its first empty
+    /// meal, since that is most likely what was forgotten.
+    private var heroMeal: Meal {
+        if isToday { return likely == .preWorkout ? .snack : likely }
+        return shown.sections.first(where: \.isEmpty)?.meal ?? .snack
+    }
+
+    private var heroAction: String {
+        guard isToday else {
+            return "Add to \(selectedDate.formatted(.dateTime.weekday(.wide)))"
+        }
+        // "Log lunch" until lunch has something in it; then what the tap
+        // does is add to it.
+        return day.sections.first { $0.meal == heroMeal }?.isEmpty == false
+            ? "Add to \(heroMeal.spoken)" : "Log \(heroMeal.spoken)"
     }
 
     /// Protein against its target, as a ring where Training keeps Tally: the
@@ -471,73 +549,13 @@ struct NutritionHomeView: View {
         .accessibilityLabel(proteinMet ? "Protein goal hit" : "\(Int((fraction * 100).rounded())) percent of your protein")
     }
 
-    /// The day's four meals as Training's week marks: logged ones filled, the
-    /// one the clock suggests ringed and breathing, the rest waiting. A tap
-    /// logs into that meal.
-    private var mealMarks: some View {
-        let current = day.sections.first { $0.meal == likely }?.meal
-            ?? (likely == .preWorkout ? .snack : likely)
-        return HStack(spacing: 0) {
-            ForEach(day.sections) { section in
-                let logged = !section.isEmpty
-                let isNow = section.meal == current && !logged
-                Button {
-                    now = Date()
-                    sheet = .add(section.meal)
-                } label: {
-                    VStack(spacing: 6) {
-                        Text(section.meal == .snack ? "Snacks" : section.meal.label)
-                            .font(.sl(SL.TypeSize.micro, isNow ? SL.Weight.bold : SL.Weight.regular))
-                            .foregroundStyle(isNow ? SL.Ink.primary : SL.Ink.secondary)
-                            .lineLimit(1)
-                        mealMark(logged: logged, isNow: isNow)
-                        Text(logged ? app.display.whole(Decimal(section.calories)) : " ")
-                            .font(.sl(SL.TypeSize.micro, SL.Weight.medium))
-                            .monospacedDigit()
-                            .foregroundStyle(SL.Ink.secondary)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: SL.Space.hitMin)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(SLPressStyle(scale: 0.85, bounces: true))
-                .accessibilityLabel("\(section.meal == .snack ? "Snacks" : section.meal.label), \(logged ? app.display.kcal(Decimal(section.calories)) : "nothing yet")")
-                .accessibilityHint("Logs food for this meal")
-            }
-        }
-        .padding(.horizontal, -SL.Space.s1)
-    }
-
-    @ViewBuilder
-    private func mealMark(logged: Bool, isNow: Bool) -> some View {
-        let size: CGFloat = 28
-        if logged {
-            Circle().fill(SL.Signal.action)
-                .overlay(SLGlyph(name: .check, size: 13).foregroundStyle(SL.Signal.onAction))
-                .frame(width: size, height: size)
-                .transition(.scale(scale: 0.4).combined(with: .opacity))
-        } else if isNow {
-            Circle().strokeBorder(SL.Signal.action, lineWidth: 2)
-                .background(Circle().fill(SL.Signal.action.opacity(0.12)).padding(-4))
-                .overlay(SLGlyph(name: .plus, size: 12).foregroundStyle(SL.Signal.action))
-                .background(
-                    Circle()
-                        .strokeBorder(SL.Signal.action.opacity(breathes ? 0 : 0.5), lineWidth: 1.5)
-                        .scaleEffect(breathes ? 1.7 : 1)
-                )
-                .frame(width: size, height: size)
-        } else {
-            Circle().strokeBorder(SL.Surface.mute, lineWidth: 1.5)
-                .frame(width: size, height: size)
-        }
-    }
-
     /// The macros as Training's stat row: a number over a word, a thin bar
     /// under each against its target, hairlines between.
     private var macroRow: some View {
         HStack(alignment: .top, spacing: 0) {
             ForEach(Array(Macro.allCases.enumerated()), id: \.element) { index, macro in
-                let total = day.total(of: macro)
-                let target = day.target(for: macro)
+                let total = shown.total(of: macro)
+                let target = shown.target(for: macro)
                 let isOver = target > 0 && total > target
                 HStack(spacing: 0) {
                     if index > 0 {
@@ -561,7 +579,7 @@ struct NutritionHomeView: View {
                             .slMeta()
                             .foregroundStyle(SL.Ink.secondary)
                         if target > 0 {
-                            SLBar(fraction: day.fraction(of: macro), height: 4,
+                            SLBar(fraction: shown.fraction(of: macro), height: 4,
                                   fill: isOver ? SL.Signal.attention : SL.Signal.action.opacity([1, 0.6, 0.4][min(index, 2)]))
                                 .padding(.trailing, SL.Space.s3)
                         }
@@ -574,7 +592,7 @@ struct NutritionHomeView: View {
                     : "\(macro.label), \(app.display.whole(Decimal(total))) grams")
             }
         }
-        .animation(reduceMotion ? nil : .snappy, value: day.calories)
+        .animation(reduceMotion ? nil : .snappy, value: shown.calories)
     }
 
     // MARK: - Quick adds
@@ -604,7 +622,7 @@ struct NutritionHomeView: View {
                                 .frame(width: 36, height: 36)
                                 .background(Circle().fill(SL.Signal.actionTint)))
                         ) { moment in
-                            favorite.entry(id: "food-\(Int(moment.timeIntervalSince1970 * 1000))", on: moment, meal: Meal.likely(at: moment))
+                            favorite.entry(id: "food-\(Int(moment.timeIntervalSince1970 * 1000))", on: addDate, meal: Meal.likely(at: moment))
                         }
                     }
                     ForEach(ideas) { idea in
@@ -617,7 +635,7 @@ struct NutritionHomeView: View {
                                 .clipShape(Circle())
                                 .overlay(Circle().strokeBorder(SL.Surface.hairlineStrong, lineWidth: 1)))
                         ) { moment in
-                            idea.entry(id: "food-\(Int(moment.timeIntervalSince1970 * 1000))", date: moment, meal: Meal.likely(at: moment))
+                            idea.entry(id: "food-\(Int(moment.timeIntervalSince1970 * 1000))", date: addDate, meal: Meal.likely(at: moment))
                         }
                     }
                 }
@@ -676,56 +694,16 @@ struct NutritionHomeView: View {
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.7), value: justAdded)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name), \(detail)")
-        .accessibilityHint("Adds it to \(likely.spoken)")
+        .accessibilityHint(isToday ? "Adds it to \(likely.spoken)" : "Adds it to \(likely.spoken) on this day")
     }
 
-    // MARK: - What was eaten
+    // MARK: - The days
 
-    // MARK: - The food log
+    private var history: NutritionHistory { app.nutritionHistory(days: Self.daysBack, before: now) }
 
-    private var history: NutritionHistory { app.nutritionHistory(before: now) }
-
-    /// The day on screen in the log: today, or a day picked from the strip.
-    private var shownDay: (day: NutritionDay, past: NutritionHistory.Day?) {
-        guard let diaryDay, let past = history.days.first(where: { $0.id == diaryDay }) else { return (day, nil) }
-        return (past.summary, past)
-    }
-
-    /// One card for what was eaten, today and before: a strip of days to pick
-    /// from, the picked day's meals folded to one line each, and how the two
-    /// weeks went in one line at the foot.
-    private var foodLog: some View {
-        let shown = shownDay
-        let count = shown.day.entries.count
-        return VStack(alignment: .leading, spacing: SL.Space.s2) {
-            SLSectionHead(
-                title: shown.past == nil ? "Eaten today" : shown.past!.date.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)),
-                meta: "\(count) \(count == 1 ? "item" : "items")"
-            )
-            VStack(spacing: 0) {
-                dayStrip
-                    .padding(.vertical, SL.Space.s3)
-                if let past = shown.past {
-                    SLHairline()
-                    pastSummary(past)
-                }
-                ForEach(shown.day.sections) { section in
-                    SLHairline()
-                    mealGroup(section, today: shown.past == nil)
-                }
-                if !history.logged.isEmpty {
-                    SLHairline()
-                    stretchLine
-                }
-            }
-            .slBorderBox()
-            .slListCard()
-        }
-        .onChange(of: diaryDay) { _, _ in openMeals = [] }
-    }
-
-    /// Two weeks and today, today on the right: the weekday, the date, and a
+    /// Five weeks and today, today on the right: the weekday, the date, and a
     /// dot for how the day went — mint on target, amber off, none unlogged.
+    /// Every day opens, and every day can be added to and corrected.
     private var dayStrip: some View {
         let past = Array(history.days.reversed())
         return ScrollViewReader { reader in
@@ -734,18 +712,22 @@ struct NutritionHomeView: View {
                     ForEach(past) { day in
                         dayChip(date: day.date, key: day.id,
                                 dot: !day.isLogged ? nil : day.onTarget || !day.summary.hasTarget ? SL.Signal.recovery : SL.Signal.attention,
-                                enabled: day.isLogged)
+                                logged: day.isLogged)
                     }
-                    dayChip(date: now, key: nil, dot: day.entries.isEmpty ? nil : SL.Signal.action, enabled: true)
+                    dayChip(date: now, key: nil, dot: day.entries.isEmpty ? nil : SL.Signal.action, logged: !day.entries.isEmpty)
+                    // The scroll lands on this, so today keeps the gutter
+                    // beside it instead of touching the edge.
+                    Color.clear
+                        .frame(width: SL.Space.gutterSession - SL.Space.s1, height: 1)
                         .id("today")
                 }
-                .padding(.leading, SL.Space.s3)
-                .padding(.trailing, SL.Space.s4)
+                .padding(.leading, SL.Space.gutterSession)
             }
+            .padding(.horizontal, -SL.Space.gutterSession)
             .onAppear {
                 reader.scrollTo("today", anchor: .trailing)
                 #if DEBUG
-                // `-SetlineFoodDay 2` opens the log on the day before yesterday.
+                // `-SetlineFoodDay 2` opens the screen on the day before yesterday.
                 let arguments = ProcessInfo.processInfo.arguments
                 if let flag = arguments.firstIndex(of: "-SetlineFoodDay"), arguments.indices.contains(flag + 1),
                    let back = Int(arguments[flag + 1]), history.days.indices.contains(back - 1) {
@@ -753,10 +735,14 @@ struct NutritionHomeView: View {
                 }
                 #endif
             }
+            .onChange(of: diaryDay) { _, key in
+                guard key == nil else { return }
+                withAnimation(.easeOut(duration: SL.Motion.base)) { reader.scrollTo("today", anchor: .trailing) }
+            }
         }
     }
 
-    private func dayChip(date: Date, key: String?, dot: Color?, enabled: Bool) -> some View {
+    private func dayChip(date: Date, key: String?, dot: Color?, logged: Bool) -> some View {
         let isSelected = diaryDay == key
         return Button {
             withAnimation(.easeOut(duration: SL.Motion.base)) { diaryDay = key }
@@ -769,7 +755,7 @@ struct NutritionHomeView: View {
                 Text(date.formatted(.dateTime.day()))
                     .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
                     .slNumerals()
-                    .foregroundStyle(enabled ? SL.Ink.primary : SL.Ink.tertiary)
+                    .foregroundStyle(isSelected ? SL.Ink.primary : logged ? SL.Ink.primary : SL.Ink.secondary)
                 Circle()
                     .fill(dot ?? .clear)
                     .frame(width: 5, height: 5)
@@ -786,65 +772,9 @@ struct NutritionHomeView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(SLPressStyle(scale: 0.94))
-        .disabled(!enabled)
         .accessibilityLabel(key == nil ? "Today" : date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
-        .accessibilityValue(enabled ? "" : "Nothing logged")
+        .accessibilityValue(logged ? "" : "Nothing logged")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    /// A past day in one line: its calories, the three macros against their
-    /// targets, and what it missed.
-    private func pastSummary(_ past: NutritionHistory.Day) -> some View {
-        VStack(alignment: .leading, spacing: SL.Space.s2) {
-            HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
-                Text(app.display.kcal(Decimal(past.summary.calories)))
-                    .slLead()
-                    .slNumerals()
-                    .foregroundStyle(SL.Ink.primary)
-                if let target = past.summary.targets?.calories, target > 0 {
-                    Text("of \(app.display.whole(Decimal(target)))")
-                        .slMeta()
-                        .slNumerals()
-                        .foregroundStyle(SL.Ink.secondary)
-                }
-                Spacer(minLength: SL.Space.s2)
-                if past.onTarget {
-                    flagChip("On target", ink: SL.Signal.recovery)
-                }
-            }
-            HStack(spacing: SL.Space.s4) {
-                macroFigure("P", past.summary.protein, past.summary.target(for: .protein), low: past.flags.contains(.lowProtein))
-                macroFigure("C", past.summary.carbs, past.summary.target(for: .carbs), low: past.flags.contains(.lowCarbs))
-                macroFigure("F", past.summary.fat, past.summary.target(for: .fat), low: false)
-                Spacer(minLength: 0)
-            }
-            if !past.flags.isEmpty {
-                HStack(spacing: SL.Space.s1) {
-                    ForEach(past.flags, id: \.self) { flagChip($0.label, ink: SL.Signal.attention) }
-                }
-            }
-        }
-        .padding(SL.Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-    }
-
-    private func macroFigure(_ letter: String, _ eaten: Double, _ target: Double, low: Bool) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 3) {
-            Text(letter)
-                .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
-                .foregroundStyle(SL.Ink.secondary)
-            Text(app.display.whole(Decimal(eaten)))
-                .slBody(SL.Weight.semibold)
-                .foregroundStyle(low ? SL.Signal.attention : SL.Ink.primary)
-            if target > 0 {
-                Text("/\(app.display.whole(Decimal(target)))")
-                    .slMeta()
-                    .foregroundStyle(SL.Ink.secondary)
-            }
-        }
-        .slNumerals()
-        .lineLimit(1)
     }
 
     private func flagChip(_ text: String, ink: Color) -> some View {
@@ -857,106 +787,112 @@ struct NutritionHomeView: View {
             .fixedSize()
     }
 
-    /// A meal in one line — its name, how many items, its calories — opening
-    /// to the items. An empty meal today offers to add to it instead.
-    @ViewBuilder
-    private func mealGroup(_ section: MealSection, today: Bool) -> some View {
-        let isOpen = openMeals.contains(section.id)
-        if section.isEmpty {
-            Button {
-                if today { sheet = .add(section.meal) }
-            } label: {
-                HStack(spacing: SL.Space.s3) {
-                    Text(section.title)
-                        .slBody()
-                        .foregroundStyle(SL.Ink.secondary)
-                    Spacer(minLength: SL.Space.s2)
-                    if today {
-                        HStack(spacing: 4) {
-                            SLGlyph(name: .plus, size: 12, fixed: true)
-                            Text("Add").slMeta(SL.Weight.semibold)
-                        }
-                        .foregroundStyle(SL.Ink.secondary)
-                    } else {
-                        Text("—").slBody().foregroundStyle(SL.Ink.tertiary)
-                    }
-                }
-                .padding(.horizontal, SL.Space.s4)
-                .frame(minHeight: 52)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .disabled(!today)
-            .accessibilityLabel(today ? "\(section.title), nothing yet. Add" : "\(section.title), nothing logged")
-        } else {
-            VStack(spacing: 0) {
-                Button {
-                    withAnimation(.easeOut(duration: SL.Motion.base)) {
-                        if isOpen { openMeals.remove(section.id) } else { openMeals.insert(section.id) }
-                    }
-                } label: {
-                    HStack(spacing: SL.Space.s3) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(section.title)
-                                .slBody(SL.Weight.semibold)
-                                .foregroundStyle(SL.Ink.primary)
-                            Text(section.entries.map(\.name).joined(separator: ", "))
-                                .slMeta()
-                                .foregroundStyle(SL.Ink.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: SL.Space.s2)
-                        (Text(app.display.whole(Decimal(section.calories)))
-                            .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                            .foregroundColor(SL.Ink.primary)
-                            + Text(" kcal").font(.sl(SL.TypeSize.meta, SL.Weight.regular)).foregroundColor(SL.Ink.secondary))
-                            .slNumerals()
-                            .fixedSize()
-                        SLGlyph(name: .chevronDown, size: 12)
-                            .foregroundStyle(SL.Ink.tertiary)
-                            .rotationEffect(.degrees(isOpen ? 180 : 0))
-                    }
-                    .padding(.horizontal, SL.Space.s4)
-                    .padding(.vertical, SL.Space.s3)
-                    .frame(minHeight: 60)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("\(section.title), \(section.entries.count) \(section.entries.count == 1 ? "item" : "items"), \(app.display.kcal(Decimal(section.calories)))")
-                .accessibilityHint(isOpen ? "Folds the items away" : "Shows the items")
-                .accessibilityAddTraits(.isButton)
+    // MARK: - The meals
 
-                if isOpen {
-                    ForEach(section.entries) { entry in
-                        row(entry, in: section)
-                            .overlay(alignment: .top) { SLHairline().padding(.leading, SL.Space.s4) }
-                    }
+    /// Opens Add food on this meal of the day on screen — at any hour, on
+    /// any day. No meal closes.
+    private func openAdd(_ meal: Meal) {
+        now = Date()
+        sheet = .add(meal)
+    }
+
+    /// The day's four meals, open: what each came to with its own ⊕, and
+    /// its items under it, each one tap from being changed.
+    private var mealsSection: some View {
+        let shownDay = shown
+        let count = shownDay.entries.count
+        return VStack(alignment: .leading, spacing: SL.Space.s2) {
+            SLSectionHead(title: "Meals", meta: count == 0 ? nil : "\(count) \(count == 1 ? "item" : "items")")
+            VStack(spacing: 0) {
+                ForEach(Array(shownDay.sections.enumerated()), id: \.element.id) { index, section in
+                    if index > 0 { SLHairline() }
+                    mealBlock(section)
                 }
+            }
+            .slBorderBox()
+            .slListCard()
+            if !history.logged.isEmpty { stretchLine }
+        }
+    }
+
+    private static func symbol(_ meal: Meal) -> String {
+        switch meal {
+        case .ontbijt: return "sunrise.fill"
+        case .lunch: return "sun.max.fill"
+        case .avondeten: return "moon.fill"
+        default: return "carrot.fill"
+        }
+    }
+
+    private func mealBlock(_ section: MealSection) -> some View {
+        let protein = section.entries.reduce(0) { $0 + $1.protein }
+        return VStack(spacing: 0) {
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: Self.symbol(section.meal))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(section.isEmpty ? SL.Ink.tertiary : SL.Signal.action)
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(section.isEmpty ? SL.Surface.raised2 : SL.Signal.actionTint))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(section.title)
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                    Text(section.isEmpty
+                         ? "Nothing logged"
+                         : "\(app.display.kcal(Decimal(section.calories))) · \(app.display.whole(Decimal(protein))) g protein")
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .lineLimit(1)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: SL.Space.s2)
+                Button { openAdd(section.meal) } label: {
+                    SLGlyph(name: .plus, size: 14, fixed: true)
+                        .foregroundStyle(SL.Signal.action)
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(SL.Signal.actionTint))
+                        .frame(minWidth: SL.Space.hitMin, minHeight: SL.Space.hitMin)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(SLPressStyle(scale: 0.88, bounces: true))
+                .accessibilityLabel("Add to \(section.title.lowercased())")
+            }
+            .padding(.leading, SL.Space.s4)
+            .padding(.trailing, SL.Space.s2)
+            .padding(.vertical, SL.Space.s1)
+            .frame(minHeight: 60)
+
+            ForEach(section.entries) { entry in
+                row(entry, in: section)
+                    .overlay(alignment: .top) { SLHairline().padding(.leading, SL.Space.s4) }
             }
         }
     }
 
-    /// "14 days · avg 2,350 kcal · on target 4 of 6 · protein 3 of 6"
+    /// "Last 14 days · avg 2,350 kcal · on target 4/6 · protein 3/6"
     private var stretchLine: some View {
-        let logged = history.logged.count
+        let fortnight = app.nutritionHistory(before: now)
+        let logged = fortnight.logged.count
         var parts = ["Last 14 days"]
-        if let average = history.averageCalories { parts.append("avg \(app.display.whole(Decimal(average))) kcal") }
-        if history.calorieTarget != nil {
-            parts.append("on target \(history.daysOnCalories)/\(logged)")
-            parts.append("protein \(history.daysProteinHit)/\(logged)")
+        if let average = fortnight.averageCalories { parts.append("avg \(app.display.whole(Decimal(average))) kcal") }
+        if fortnight.calorieTarget != nil, logged > 0 {
+            parts.append("on target \(fortnight.daysOnCalories)/\(logged)")
+            parts.append("protein \(fortnight.daysProteinHit)/\(logged)")
         }
         return HStack(spacing: SL.Space.s2) {
             Image(systemName: "chart.bar.fill")
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(SL.Ink.secondary)
+                .foregroundStyle(SL.Ink.tertiary)
             Text(parts.joined(separator: " · "))
                 .slMeta()
                 .slNumerals()
                 .foregroundStyle(SL.Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
-        .padding(.horizontal, SL.Space.s4)
-        .padding(.vertical, SL.Space.s3)
+        .padding(.horizontal, SL.Space.s1)
+        .padding(.top, SL.Space.s1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
@@ -1104,6 +1040,7 @@ struct NutritionHomeView: View {
     /// queue carries `upsertNutritionEntry` or `removeNutritionEntry` for that
     /// id, merged field by field at the far end.
     private func add(_ entry: NutritionEntry) {
+        let entry = stamped(entry)
         Task { await app.log(food: entry) }
         SLSound.pop.play()
         show("\(entry.name) added to \(mealName(entry).lowercased())") {
@@ -1113,12 +1050,25 @@ struct NutritionHomeView: View {
 
     /// A meal scan's items, in one go, with one undo for all of them.
     private func addAll(_ entries: [NutritionEntry]) {
+        let entries = entries.map(stamped)
         guard !entries.isEmpty else { return }
         Task { for entry in entries { await app.log(food: entry) } }
         SLSound.pop.play()
         show(entries.count == 1 ? "\(entries[0].name) added" : "\(entries.count) items added") {
             Task { for entry in entries { await app.removeFood(id: entry.id) } }
         }
+    }
+
+    /// An item added to an earlier day says it was eaten at its meal's usual
+    /// time there, not at the hour it was typed in.
+    private func stamped(_ entry: NutritionEntry) -> NutritionEntry {
+        guard entry.date != Schedule.dateKey(Date()), entry.date == Schedule.dateKey(selectedDate) else { return entry }
+        let meal = Meal(rawValue: entry.meal) ?? .snack
+        return NutritionEntry(
+            id: entry.id, date: entry.date, meal: entry.meal, name: entry.name,
+            calories: entry.calories, protein: entry.protein, carbs: entry.carbs, fat: entry.fat,
+            amount: entry.amount, unit: entry.unit, loggedAt: meal.moment(on: selectedDate)
+        )
     }
 
     private func save(_ changed: NutritionEntry, was previous: NutritionEntry) {

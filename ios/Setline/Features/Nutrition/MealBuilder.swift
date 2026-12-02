@@ -297,3 +297,19 @@ struct MealBuilderSheet: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+extension SavedMeal {
+    /// A recipe kept as a meal of your own: the same ingredients with what
+    /// each brings, to change and log again from My meals.
+    init(recipe: Recipe) {
+        self.init(
+            id: "meal-\(Int(Date().timeIntervalSince1970 * 1000))",
+            name: recipe.name,
+            ingredients: recipe.ingredients.map { item in
+                let m = item.macros()
+                return Ingredient(name: item.name, amount: item.amount, calories: m.calories,
+                                  protein: m.protein, carbs: m.carbs, fat: m.fat)
+            }
+        )
+    }
+}

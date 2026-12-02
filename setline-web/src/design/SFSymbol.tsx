@@ -1,6 +1,7 @@
 // SF Symbols can't ship on the web (Apple's licence), so each symbol the iOS
 // app names is drawn with its closest Lucide icon at the same size and weight.
 import type { CSSProperties } from "react";
+import { SL } from "./tokens";
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpRight, BadgeCheck, Bell, BellRing, Camera, ChartColumn, ChartScatter, Check,
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleCheck, CirclePlus, CircleUser, CircleX,
@@ -10,7 +11,7 @@ import {
   Redo2, RefreshCw, RotateCcw, RotateCw, Scale, ScanBarcode, ScanFace, ScanLine, Search, Server, Share, Shield,
   ShieldCheck, SlidersHorizontal, Sparkles, SquareDashed, Star, StarOff, Sunrise, SwitchCamera, TextCursorInput,
   Thermometer, Timer, Trash2, Trees, Triangle, Trophy, Users, Volume2, WifiOff, X, Layers, Fingerprint, Hash,
-  Settings, Utensils, Circle, Calendar, CalendarCheck, ArrowLeftRight, SkipForward, Bandage, Briefcase, Plane, Hourglass, Target, Send, MessagesSquare, ImagePlus,
+  Settings, Utensils, Circle, Calendar, CalendarCheck, ArrowLeftRight, SkipForward, Bandage, Briefcase, Plane, Hourglass, Target, Send, MessagesSquare, ImagePlus, Sun, Carrot, CircleAlert, SquarePen,
   type LucideIcon,
 } from "lucide-react";
 
@@ -143,7 +144,16 @@ const MAP: Record<string, LucideIcon> = {
   "wifi.slash": WifiOff,
   xmark: X,
   "xmark.circle.fill": CircleX,
+  "carrot.fill": Carrot,
+  "exclamationmark.circle.fill": CircleAlert,
+  "moon.fill": Moon,
+  "sun.max.fill": Sun,
+  "sunrise.fill": Sunrise,
+  "square.and.pencil": SquarePen,
 };
+
+/** Filled circles with a mark inside, which SF cuts out of the fill. */
+const KNOCKOUT = new Set(["checkmark.circle.fill", "exclamationmark.circle.fill", "plus.circle.fill", "xmark.circle.fill"]);
 
 const STROKE: Record<number, number> = { 400: 1.75, 500: 2, 600: 2.25, 700: 2.5 };
 
@@ -152,6 +162,19 @@ export function SFSymbol(p: { name: string; size?: number; weight?: 400 | 500 | 
   const Icon = MAP[p.name] ?? SquareDashed;
   const filled = p.name.endsWith(".fill") && !["dumbbell.fill", "person.2.fill", "lock.shield.fill"].includes(p.name);
   const size = (p.size ?? 17) * 1.15;
+  if (filled && KNOCKOUT.has(p.name)) {
+    // SF draws the mark inside a filled circle as a cut-out; filling the
+    // Lucide icon would cover it, so the mark is drawn again on top in the
+    // ground colour, without its circle.
+    const stroke = STROKE[p.weight ?? 400];
+    const color = p.color ?? "currentColor";
+    return (
+      <span aria-hidden style={{ position: "relative", display: "block", width: size, height: size, flexShrink: 0, ...p.style }}>
+        <Icon size={size} strokeWidth={stroke} color={color} fill={color} style={{ display: "block" }} />
+        <Icon className="sl-sf-knockout" size={size} strokeWidth={stroke} color={SL.Surface.ground} fill="none" style={{ position: "absolute", inset: 0, display: "block" }} />
+      </span>
+    );
+  }
   return (
     <Icon
       aria-hidden
