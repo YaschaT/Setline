@@ -22,9 +22,9 @@ export default async function handler(request: Request) {
   const scan = validRequest(body);
   if (!scan) return json({ error: "BAD_REQUEST", message: "Send a photo or a line about what you ate." }, 400);
 
-  // On Vercel the project's own OIDC token arrives with the request: the AI
-  // Gateway takes it, so no key has to be kept anywhere.
-  const provider = providerFor(process.env, request.headers.get("x-vercel-oidc-token"));
+  // Google's free tier only: without a GEMINI_API_KEY the scan says it isn't
+  // set up rather than reaching for anything that could cost money.
+  const provider = providerFor(process.env);
   const outcome = await scanMeal(scan, provider);
   return json(outcome.body, outcome.status);
 }

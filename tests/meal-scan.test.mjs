@@ -95,24 +95,15 @@ test("a request needs a photo or words", () => {
   assert.equal(scan.validRequest({ image: "data:image/jpeg;base64,aGVsbG8=" }).image, "aGVsbG8=");
 });
 
-test("without a Google key the gateway is used with the project's own token", async () => {
-  const provider = scan.providerFor({}, "oidc-token");
-  assert.equal(provider.kind, "gateway");
-  assert.equal(provider.model, "google/gemini-3.8-flash");
-  assert.equal(scan.providerFor({ GEMINI_API_KEY: "g" }, "oidc-token").kind, "google");
-  assert.equal(scan.providerFor({}, null), null);
+test("only Google's free key is used: no key, no scan, whatever else is set", async () => {
+  const provider = scan.providerFor({ GEMINI_API_KEY: " g " });
+  assert.deepEqual(provider, { kind: "google", apiKey: "g", model: "gemini-3.8-flash" });
+  assert.equal(scan.providerFor({ GEMINI_API_KEY: "g", GEMINI_MODEL: "gemini-3.5-flash-lite" }).model, "gemini-3.5-flash-lite");
+  assert.equal(scan.providerFor({}), null);
+  assert.equal(scan.providerFor({ GEMINI_API_KEY: "  " }), null);
+  assert.equal(scan.providerFor({ AI_GATEWAY_API_KEY: "a", VERCEL_OIDC_TOKEN: "o" }), null);
 
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    calls.push({ url, init });
-    return { ok: true, status: 200, json: async () => ({ choices: [{ message: { content: JSON.stringify(stoofvlees) } }] }) };
-  };
-  const outcome = await scan.scanMeal({ image: "aGVsbG8=", text: "dinner" }, provider, fetchImpl);
-  assert.equal(outcome.status, 200);
-  assert.equal(outcome.body.items.length, 2);
-  assert.equal(calls[0].url, "https://ai-gateway.vercel.sh/v1/chat/completions");
-  assert.equal(calls[0].init.headers.Authorization, "Bearer oidc-token");
-  const body = JSON.parse(calls[0].init.body);
-  assert.equal(body.messages[1].content[0].image_url.url, "data:image/jpeg;base64,aGVsbG8=");
-  assert.deepEqual(body.response_format.json_schema.schema.properties.question.type, ["object", "null"]);
+  const { fetchImpl, calls } = gemini(stoofvlees);
+  await scan.scanMeal({ text: "dinner" }, provider, fetchImpl);
+  assert.match(calls[0].url, /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-3\.8-flash:generateContent$/);
 });

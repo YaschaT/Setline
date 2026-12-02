@@ -4,10 +4,11 @@
  * asks one question when something it can't see changes the numbers — the
  * sauce, the oil, the portion.
  *
- * Gemini Flash does the looking, reached one of two ways: Vercel's AI
- * Gateway, which this project signs in to by itself (its own OIDC token, free
- * monthly credit, no key to keep), or Google directly when a GEMINI_API_KEY
- * is set. The phone only ever talks to this server.
+ * Gemini Flash does the looking, on Google's free tier: a GEMINI_API_KEY
+ * from a project with no billing account, so Google has nothing to charge.
+ * When the free allowance runs out Google answers 429 and Tally says it's
+ * busy. There is deliberately no other route, paid or "free with a card".
+ * The phone only ever talks to this server.
  */
 
 export type ScanConfidence = "high" | "medium" | "low";
@@ -94,70 +95,19 @@ export const RESPONSE_SCHEMA = {
   required: ["say", "items"],
 } as const;
 
+/** A Flash model with a free tier on Google's pricing page (checked
+ * 2026-12-02). GEMINI_MODEL can swap it if Google retires this one. */
 export function modelName(env: Record<string, string | undefined> = process.env) {
-  return env.GEMINI_MODEL?.trim() || "gemini-flash-latest";
-}
-
-export function gatewayModel(env: Record<string, string | undefined> = process.env) {
-  return env.MEAL_SCAN_MODEL?.trim() || "google/gemini-3.8-flash";
+  return env.GEMINI_MODEL?.trim() || "gemini-3.8-flash";
 }
 
 /** How the scan reaches the model; nil when it can't. */
-export type ScanProvider =
-  | { kind: "gateway"; token: string; model: string }
-  | { kind: "google"; apiKey: string; model: string };
+export type ScanProvider = { kind: "google"; apiKey: string; model: string };
 
-/**
- * A Google key wins when one is set; otherwise the gateway, with its own
- * key or the project's OIDC token (on Vercel, a request header).
- */
-export function providerFor(
-  env: Record<string, string | undefined>,
-  oidcHeader: string | null,
-): ScanProvider | null {
-  if (env.GEMINI_API_KEY) return { kind: "google", apiKey: env.GEMINI_API_KEY, model: modelName(env) };
-  const token = env.AI_GATEWAY_API_KEY || oidcHeader || env.VERCEL_OIDC_TOKEN;
-  return token ? { kind: "gateway", token, model: gatewayModel(env) } : null;
-}
-
-/** The same request in the gateway's OpenAI-style shape. */
-export function gatewayBody(request: ScanRequest, model: string) {
-  const google = geminiBody(request);
-  const text = (google.contents[0].parts.find((part) => "text" in part) as { text: string }).text;
-  const content: Array<Record<string, unknown>> = [];
-  if (request.image) content.push({ type: "image_url", image_url: { url: `data:image/jpeg;base64,${request.image}` } });
-  content.push({ type: "text", text });
-  return {
-    model,
-    temperature: 0.2,
-    reasoning_effort: "low",
-    response_format: {
-      type: "json_schema",
-      json_schema: { name: "meal_scan", strict: false, schema: openSchema(RESPONSE_SCHEMA) },
-    },
-    messages: [
-      { role: "system", content: SYSTEM_PROMPT },
-      { role: "user", content },
-    ],
-  };
-}
-
-/** Gemini's schema dialect (OBJECT, nullable) in plain JSON Schema. */
-function openSchema(node: unknown): unknown {
-  if (Array.isArray(node)) return node.map(openSchema);
-  if (!node || typeof node !== "object") return node;
-  const out: Record<string, unknown> = {};
-  const source = node as Record<string, unknown>;
-  for (const [key, value] of Object.entries(source)) {
-    if (key === "nullable") continue;
-    if (key === "type" && typeof value === "string") {
-      const lower = value.toLowerCase();
-      out.type = source.nullable ? [lower, "null"] : lower;
-      continue;
-    }
-    out[key] = openSchema(value);
-  }
-  return out;
+/** Google directly with the free key, or nothing. */
+export function providerFor(env: Record<string, string | undefined>): ScanProvider | null {
+  const apiKey = env.GEMINI_API_KEY?.trim();
+  return apiKey ? { kind: "google", apiKey, model: modelName(env) } : null;
 }
 
 /** The request Gemini gets: the photo first, then what was said. */
@@ -191,13 +141,10 @@ function number(value: unknown, max: number) {
   return Math.min(max, Math.max(0, Math.round(parsed * 10) / 10));
 }
 
-/** Gemini's answer, checked: nothing nameless, nothing impossible. Reads
- * Google's shape and the gateway's alike. */
+/** Gemini's answer, checked: nothing nameless, nothing impossible. */
 export function parseAnswer(raw: unknown): ScanAnswer | null {
-  const google = (raw as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
+  const text = (raw as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> })
     ?.candidates?.[0]?.content?.parts?.map((part) => part.text ?? "").join("");
-  const gateway = (raw as { choices?: Array<{ message?: { content?: unknown } }> })?.choices?.[0]?.message?.content;
-  const text = google || (typeof gateway === "string" ? gateway : "");
   if (!text) return null;
   let data: Record<string, unknown>;
   try {
@@ -268,22 +215,15 @@ export async function scanMeal(
     return { status: 503, body: { error: "SCAN_NOT_CONFIGURED", message: "Photo recognition isn't set up yet." } };
   }
   try {
-    const response = provider.kind === "google"
-      ? await fetchImpl(
-          `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`,
-          {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "x-goog-api-key": provider.apiKey },
-            body: JSON.stringify(geminiBody(request)),
-            signal: AbortSignal.timeout(25_000),
-          },
-        )
-      : await fetchImpl("https://ai-gateway.vercel.sh/v1/chat/completions", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Authorization: `Bearer ${provider.token}` },
-          body: JSON.stringify(gatewayBody(request, provider.model)),
-          signal: AbortSignal.timeout(25_000),
-        });
+    const response = await fetchImpl(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(provider.model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": provider.apiKey },
+        body: JSON.stringify(geminiBody(request)),
+        signal: AbortSignal.timeout(25_000),
+      },
+    );
     if (response.status === 429) {
       return { status: 429, body: { error: "SCAN_BUSY", message: "Tally is busy. Try again in a minute." } };
     }
