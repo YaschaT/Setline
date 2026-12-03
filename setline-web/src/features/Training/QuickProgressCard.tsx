@@ -160,7 +160,8 @@ export function QuickProgressCard({ onSeeAll }: { onSeeAll: () => void }) {
               <StrengthArea
                 values={pick.progress.points.map((p) => p.estimate)}
                 dates={pick.progress.points.map((p) => p.date)}
-                ink={SL.Signal.action}
+                // White: the gain pill beside it is the lime.
+                ink={SL.Ink.primary}
               />
             </div>
           )}

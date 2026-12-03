@@ -462,7 +462,7 @@ struct TrainingHomeView: View {
     private var startQuestion: some View {
         VStack(alignment: .leading, spacing: SL.Space.s2) {
             HStack(alignment: .firstTextBaseline) {
-                SLOverline(text: "Welcome", color: SL.Signal.action)
+                SLOverline(text: "Welcome")
                 Spacer()
                 Button { withAnimation(.snappy(duration: 0.3)) { startChosen = true } } label: {
                     Text("Not now")
@@ -488,10 +488,10 @@ struct TrainingHomeView: View {
         .padding(.horizontal, SL.Space.s4)
         .padding(.vertical, SL.Space.s3)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Signal.actionTint))
+        .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised2))
         .overlay(
             RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                .strokeBorder(SL.Signal.action.opacity(0.35), lineWidth: SL.Metric.border)
+                .strokeBorder(SL.Surface.hairlineStrong, lineWidth: SL.Metric.border)
         )
     }
 
@@ -505,9 +505,9 @@ struct TrainingHomeView: View {
             HStack(spacing: SL.Space.s3) {
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(SL.Signal.action)
+                    .foregroundStyle(SL.Ink.secondary)
                     .frame(width: 34, height: 34)
-                    .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Signal.actionTint))
+                    .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
                 VStack(alignment: .leading, spacing: 0) {
                     Text(title).slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary).lineLimit(1)
                     Text(detail).slMeta().foregroundStyle(SL.Ink.secondary).lineLimit(1)
@@ -684,11 +684,11 @@ struct TrainingHomeView: View {
         return Button { open(day) } label: {
             HStack(spacing: SL.Space.s3) {
                 SLWorkoutSymbol(dayName: workout.short, size: 20)
-                    .foregroundStyle(SL.Signal.action)
+                    .foregroundStyle(SL.Ink.primary)
                     .frame(width: 44, height: 44)
                     .background(
                         RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
-                            .fill(SL.Signal.actionTint)
+                            .fill(SL.Surface.raised2)
                     )
                 VStack(alignment: .leading, spacing: 2) {
                     Text("NEXT · \(whenLabel(day).uppercased())")
@@ -756,11 +756,12 @@ struct TrainingHomeView: View {
     private var firstWorkoutCard: some View {
         Button { sheet = .newWorkout } label: {
             HStack(alignment: .center, spacing: SL.Space.s4) {
+                // Plain: Start training is the one lime button on Training.
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(SL.Signal.onAction)
+                    .foregroundStyle(SL.Ink.primary)
                     .frame(width: 52, height: 52)
-                    .background(Circle().fill(SL.Signal.action))
+                    .background(Circle().fill(SL.Surface.raised2))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Create your own workout")
                         .font(.sl(SL.TypeSize.lead, SL.Weight.bold))
@@ -778,7 +779,7 @@ struct TrainingHomeView: View {
             .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
             .overlay(
                 RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                    .strokeBorder(SL.Signal.action.opacity(0.35), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+                    .strokeBorder(SL.Surface.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
             )
             .contentShape(Rectangle())
         }
@@ -790,13 +791,13 @@ struct TrainingHomeView: View {
             VStack(alignment: .leading, spacing: SL.Space.s2) {
                 Image(systemName: "plus")
                     .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(SL.Signal.onAction)
+                    .foregroundStyle(SL.Ink.primary)
                     .frame(width: 40, height: 40)
-                    .background(Circle().fill(SL.Signal.action))
+                    .background(Circle().fill(SL.Surface.raised2))
                 Spacer(minLength: SL.Space.s2)
                 Text("New workout")
                     .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                    .foregroundStyle(SL.Signal.action)
+                    .foregroundStyle(SL.Ink.primary)
                 Text("Pick the exercises")
                     .slMeta()
                     .foregroundStyle(SL.Ink.secondary)
@@ -804,10 +805,10 @@ struct TrainingHomeView: View {
             .padding(SL.Space.s4)
             .frame(width: tileWidth, alignment: .leading)
             .frame(minHeight: 156, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Signal.actionTint))
+            .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
             .overlay(
                 RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                    .strokeBorder(SL.Signal.action.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
+                    .strokeBorder(SL.Surface.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [6, 5]))
             )
             .contentShape(Rectangle())
         }
@@ -824,9 +825,9 @@ struct TrainingHomeView: View {
                 VStack(alignment: .leading, spacing: SL.Space.s2) {
                     Image(systemName: "square.stack.3d.up.fill")
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SL.Signal.action)
+                        .foregroundStyle(SL.Ink.secondary)
                         .frame(width: 40, height: 40)
-                        .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Signal.actionTint))
+                        .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
                     Spacer(minLength: SL.Space.s2)
                     Text(workout.name)
                         .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
@@ -874,9 +875,9 @@ struct TrainingHomeView: View {
                     Button { onStart(day) } label: {
                         Image(systemName: "play.fill")
                             .font(.system(size: 13, weight: .bold))
-                            .foregroundStyle(SL.Signal.onAction)
+                            .foregroundStyle(SL.Ink.primary)
                             .frame(width: 36, height: 36)
-                            .background(Circle().fill(SL.Signal.action))
+                            .background(Circle().fill(SL.Surface.raised2))
                             .frame(width: SL.Space.hitMin, height: SL.Space.hitMin)
                             .contentShape(Circle())
                     }
@@ -916,7 +917,7 @@ struct TrainingHomeView: View {
         }
     }
 
-    /// A topic's name with its one action: "+ New", in lime.
+    /// A topic's name with its one action: "+ New", plain like every link.
     private func topicAction(_ title: String, action label: String, action: @escaping () -> Void) -> some View {
         HStack(alignment: .firstTextBaseline) {
             SLOverline(text: title).accessibilityAddTraits(.isHeader)
@@ -926,7 +927,7 @@ struct TrainingHomeView: View {
                     Image(systemName: "plus").font(.system(size: 12, weight: .bold))
                     Text(label).slMeta(SL.Weight.semibold)
                 }
-                .foregroundStyle(SL.Signal.action)
+                .foregroundStyle(SL.Ink.secondary)
                 .frame(minHeight: SL.Space.hitMin)
                 .contentShape(Rectangle())
             }
@@ -960,12 +961,10 @@ struct TrainingHomeView: View {
     private func heroBackground(lit: Bool, streak: TrainingStreak) -> some View {
         ZStack {
             SL.Surface.raised
+            // Lime only once it is earned: the week done.
             if lit {
                 RadialGradient(colors: [SL.Signal.action.opacity(0.28), SL.Signal.action.opacity(0.06), .clear],
                                center: .top, startRadius: 0, endRadius: 380)
-            } else if streak.weeks > 0 {
-                RadialGradient(colors: [SL.Signal.action.opacity(0.16), .clear],
-                               center: .topTrailing, startRadius: 0, endRadius: 300)
             }
         }
     }
@@ -1125,12 +1124,12 @@ struct TrainingHomeView: View {
             HStack(spacing: 5) {
                 Image(systemName: "calendar").font(.system(size: 12, weight: .bold))
                 Text(app.planName).slMeta(SL.Weight.semibold).lineLimit(1)
-                Text("· Change").slMeta(SL.Weight.medium).opacity(0.75).fixedSize()
+                Text("· Change").slMeta(SL.Weight.medium).foregroundStyle(SL.Ink.secondary).fixedSize()
             }
-            .foregroundStyle(SL.Signal.action)
+            .foregroundStyle(SL.Ink.primary)
             .padding(.horizontal, SL.Space.s3)
             .frame(minHeight: 32)
-            .background(Capsule().fill(SL.Signal.actionTint))
+            .background(Capsule().fill(SL.Surface.raised2))
             .frame(minHeight: SL.Space.hitMin)
             .contentShape(Rectangle())
         }
@@ -1205,13 +1204,14 @@ struct TrainingHomeView: View {
                 .frame(width: size, height: size)
                 .scaleEffect(day.isToday && popsToday ? 0.4 : 1)
         } else if day.isToday {
-            Circle().strokeBorder(SL.Signal.action, lineWidth: 2)
-                .background(Circle().fill(SL.Signal.action.opacity(0.12)).padding(-4))
-                .overlay(Circle().fill(SL.Signal.action).frame(width: 8, height: 8))
+            // White until it is trained: lime is for days done.
+            Circle().strokeBorder(SL.Ink.primary, lineWidth: 2)
+                .background(Circle().fill(SL.Ink.primary.opacity(0.08)).padding(-4))
+                .overlay(Circle().fill(SL.Ink.primary).frame(width: 8, height: 8))
                 // A ring that leaves it and fades: the next step, waiting.
                 .background(
                     Circle()
-                        .strokeBorder(SL.Signal.action.opacity(breathes ? 0 : 0.5), lineWidth: 1.5)
+                        .strokeBorder(SL.Ink.primary.opacity(breathes ? 0 : 0.4), lineWidth: 1.5)
                         .scaleEffect(breathes ? 1.7 : 1)
                 )
                 .frame(width: size, height: size)
@@ -1267,7 +1267,7 @@ struct TrainingHomeView: View {
                     .accessibilityLabel("Back to today")
                 }
             }
-            .foregroundStyle(content.isRest ? SL.Signal.recovery : isDone || day.isToday ? SL.Signal.action : SL.Ink.secondary)
+            .foregroundStyle(content.isRest ? SL.Signal.recovery : isDone ? SL.Signal.action : SL.Ink.secondary)
             let opensExercises = day.isToday && day.plannedDay != nil && !isDone && !content.isRest
                 && app.resumableSession == nil
             todayTitle(day, title: isDone ? (day.session?.dayLabel ?? content.title) : content.title,
@@ -1425,11 +1425,12 @@ struct TrainingHomeView: View {
     }
 
     /// One line, not a card: the lifts the engine says can go up today.
-    /// The reason to start, right above Start: a lime pill, not a grey
-    /// footnote — "↑ 7 lifts can go up today · Flat bench 102.5 kg".
+    /// The reason to start, right above Start, on a plain pill: lime is
+    /// Start's own, and a lift goes lime once it is lifted.
     private func readyLine(_ lifts: [ReadyLift]) -> some View {
         HStack(spacing: SL.Space.s2) {
             SLGlyph(name: .trendUp, size: 14, fixed: true)
+                .foregroundStyle(SL.Ink.secondary)
             (Text(lifts.count == 1 ? "Heavier today: " : "Heavier today on \(lifts.count) lifts, like ")
                 .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
              + Text("\(lifts[0].name) \(app.display.kg(lifts[0].toKg))")
@@ -1439,10 +1440,10 @@ struct TrainingHomeView: View {
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
         }
-        .foregroundStyle(SL.Signal.action)
+        .foregroundStyle(SL.Ink.primary)
         .padding(.horizontal, SL.Space.s3)
         .padding(.vertical, SL.Space.s2)
-        .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Signal.actionTint))
+        .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
         .accessibilityElement(children: .combine)
     }
 

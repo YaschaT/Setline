@@ -114,7 +114,8 @@ struct QuickProgressCard: View {
                         StrengthArea(
                             values: pick.progress.points.map(\.estimate),
                             dates: pick.progress.points.map(\.date),
-                            ink: SL.Signal.action
+                            // White: the gain pill beside it is the lime.
+                            ink: SL.Ink.primary
                         )
                         .frame(minWidth: 88, maxWidth: large ? .infinity : 128, minHeight: 64, maxHeight: 64)
                         .accessibilityHidden(true)

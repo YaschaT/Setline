@@ -48,6 +48,7 @@ struct NutritionHomeView: View {
         case edit(NutritionEntry)
         case targets
         case plan
+        case history
 
         var id: String {
             switch self {
@@ -55,6 +56,7 @@ struct NutritionHomeView: View {
             case .edit(let entry): return "edit-\(entry.id)"
             case .targets: return "targets"
             case .plan: return "plan"
+            case .history: return "history"
             }
         }
     }
@@ -86,7 +88,23 @@ struct NutritionHomeView: View {
     /// The picked earlier day, when one is picked.
     private var shownPast: NutritionHistory.Day? {
         guard let diaryDay else { return nil }
-        return history.days.first { $0.id == diaryDay }
+        if let day = history.days.first(where: { $0.id == diaryDay }) { return day }
+        // A day further back than the strip, opened from History.
+        guard let date = Schedule.date(fromKey: diaryDay),
+              let next = Calendar.current.date(byAdding: .day, value: 1, to: date) else { return nil }
+        return app.nutritionHistory(days: 1, before: next).days.first
+    }
+
+    /// A day opened from History: on screen like one picked in the strip,
+    /// with the strip turned to its week while it reaches that far.
+    private func open(dayKey key: String) {
+        let calendar = Calendar.current
+        guard let date = Schedule.date(fromKey: key) else { return }
+        let back = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
+        withAnimation(.easeOut(duration: SL.Motion.duration(SL.Motion.base, reduceMotion: reduceMotion))) {
+            diaryDay = back <= 0 ? nil : key
+            if back / 7 < Self.weekPages { weekPage = max(0, back / 7) }
+        }
     }
 
     /// The day on screen: today, or the one picked in the strip.
@@ -134,10 +152,10 @@ struct NutritionHomeView: View {
                 } label: {
                     Text("Log")
                         .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                        .foregroundStyle(SL.Signal.onAction)
+                        .foregroundStyle(SL.Ink.primary)
                         .padding(.horizontal, SL.Space.s4)
                         .frame(minHeight: 36)
-                        .background(Capsule().fill(SL.Signal.action))
+                        .background(Capsule().fill(SL.Surface.raised2))
                 }
                 .buttonStyle(SLPressStyle(scale: 0.94))
                 .accessibilityLabel("Log \(missing.label.lowercased())")
@@ -179,10 +197,10 @@ struct NutritionHomeView: View {
                         } label: {
                             Text(remindersDenied ? "Try again" : "Turn on")
                                 .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                                .foregroundStyle(SL.Signal.onAction)
+                                .foregroundStyle(SL.Ink.primary)
                                 .padding(.horizontal, SL.Space.s4)
                                 .frame(minHeight: 36)
-                                .background(Capsule().fill(SL.Signal.action))
+                                .background(Capsule().fill(SL.Surface.raised2))
                         }
                         .buttonStyle(SLPressStyle(scale: 0.94))
                         Button("Not now") { remindersOffered = true }
@@ -298,6 +316,13 @@ struct NutritionHomeView: View {
                     planRevision += 1
                 })
                 .presentationDragIndicator(.visible)
+            case .history:
+                FoodHistorySheet(onOpen: { key in
+                    sheet = nil
+                    open(dayKey: key)
+                }, onClose: {
+                    sheet = nil
+                })
             case .targets:
                 TargetsSheet(targets: app.targets) { changes in
                     sheet = nil
@@ -312,6 +337,7 @@ struct NutritionHomeView: View {
             now = Date()
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-SetlineAddFood") { sheet = .add(likely) }
+            if ProcessInfo.processInfo.arguments.contains("-SetlineFoodHistory") { sheet = .history }
             #endif
         }
         .onChange(of: scenePhase) { _, phase in
@@ -381,11 +407,13 @@ struct NutritionHomeView: View {
         dayFit == .reached && !(isToday && shown.remaining > 0)
     }
 
-    /// Lime while the goal is in reach or reached; amber only for a gap worth
-    /// acting on; plain for a normal swing or a day that was partly logged.
+    /// Lime means one thing on this screen besides Log food: you got there.
+    /// On the way it is plain white; amber only for a gap worth acting on;
+    /// grey for a normal swing or a day that was partly logged.
     private var leftInk: Color {
         switch dayFit {
-        case .open, .reached: return SL.Signal.action
+        case .reached: return SL.Signal.action
+        case .open: return SL.Ink.primary
         case .over(let meaningful), .short(let meaningful): return meaningful ? SL.Signal.attention : SL.Ink.secondary
         case .partial, .noGoal: return SL.Ink.secondary
         }
@@ -393,7 +421,8 @@ struct NutritionHomeView: View {
 
     private var barInk: Color {
         switch dayFit {
-        case .open, .reached, .noGoal: return SL.Signal.action
+        case .reached: return SL.Signal.action
+        case .open, .noGoal: return SL.Ink.primary
         case .over(let meaningful), .short(let meaningful): return meaningful ? SL.Signal.attention : SL.Ink.secondary
         case .partial: return SL.Ink.secondary
         }
@@ -426,6 +455,12 @@ struct NutritionHomeView: View {
                     }
                     VStack(alignment: .leading, spacing: SL.Space.s1) {
                         heroNumbers(eaten: eaten, target: target)
+                        leftText(short: false)
+                    }
+                    // The largest sizes: the target goes under the number
+                    // rather than being cut off beside it.
+                    VStack(alignment: .leading, spacing: SL.Space.s1) {
+                        heroNumbers(eaten: eaten, target: target, stacked: true)
                         leftText(short: false)
                     }
                 }
@@ -487,8 +522,11 @@ struct NutritionHomeView: View {
 
     /// "2,342 / 3,100 kcal": the eaten number stays white whatever happened;
     /// the line beside it says what that means.
-    private func heroNumbers(eaten: Double, target: Double) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+    private func heroNumbers(eaten: Double, target: Double, stacked: Bool = false) -> some View {
+        let layout = stacked
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
+        return layout {
             Text(app.display.whole(Decimal(eaten)))
                 .font(.slCapped(44, SL.Weight.bold, maxScale: 1.2, relativeTo: .largeTitle))
                 .tracking(-1.2)
@@ -501,7 +539,7 @@ struct NutritionHomeView: View {
                 .slLead(SL.Weight.medium)
                 .slNumerals()
                 .foregroundStyle(SL.Ink.secondary)
-                .lineLimit(1)
+                .lineLimit(stacked ? 2 : 1)
         }
         .animation(reduceMotion ? nil : .snappy, value: eaten)
     }
@@ -595,7 +633,8 @@ struct NutritionHomeView: View {
     }
 
     private func macroStatus(_ macro: Macro, total: Double, target: Double) -> MacroStatus {
-        guard target > 0 else { return MacroStatus(text: nil, ink: SL.Ink.secondary, bar: SL.Signal.action) }
+        // White on the way, lime once the goal is hit.
+        guard target > 0 else { return MacroStatus(text: nil, ink: SL.Ink.secondary, bar: SL.Ink.primary) }
         let gap = total.rounded() - target.rounded()
         if gap == 0 || (macro == .protein && gap > 0) {
             return MacroStatus(text: "Goal hit", ink: SL.Signal.action, bar: SL.Signal.action, met: true)
@@ -604,10 +643,10 @@ struct NutritionHomeView: View {
             let meaningful = total > target * (1 + NutritionHistory.meaningfulShare) && gap >= 5
             return MacroStatus(text: "\(app.display.whole(Decimal(gap))) g over",
                                ink: meaningful ? SL.Signal.attention : SL.Ink.secondary,
-                               bar: meaningful ? SL.Signal.attention : SL.Signal.action)
+                               bar: meaningful ? SL.Signal.attention : SL.Ink.primary)
         }
         let left = app.display.whole(Decimal(-gap))
-        return MacroStatus(text: isToday ? "\(left) g left" : "\(left) g short", ink: SL.Ink.secondary, bar: SL.Signal.action)
+        return MacroStatus(text: isToday ? "\(left) g left" : "\(left) g short", ink: SL.Ink.secondary, bar: SL.Ink.primary)
     }
 
     private func macroColumn(_ macro: Macro) -> some View {
@@ -710,16 +749,22 @@ struct NutritionHomeView: View {
         let columns = typeSize.isAccessibilitySize
             ? [GridItem(.flexible())]
             : [GridItem(.flexible(), spacing: SL.Space.s2), GridItem(.flexible())]
+        let large = typeSize.isAccessibilitySize
+        let whereTo = Text(isToday ? "to \(heroMeal.spoken)" : "to \(heroMeal.spoken), \(selectedDate.formatted(.dateTime.weekday(.abbreviated)))")
+            .slMeta()
+            .foregroundStyle(SL.Ink.secondary)
         return VStack(alignment: .leading, spacing: SL.Space.s2) {
             HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
-                Text("Quick adds")
-                    .slLead()
-                    .foregroundStyle(SL.Ink.primary)
-                    .accessibilityAddTraits(.isHeader)
-                Text(isToday ? "to \(heroMeal.spoken)" : "to \(heroMeal.spoken), \(selectedDate.formatted(.dateTime.weekday(.abbreviated)))")
-                    .slMeta()
-                    .foregroundStyle(SL.Ink.secondary)
-                    .lineLimit(1)
+                // At the largest sizes "to dinner" goes under the title, so
+                // neither is cut off to make room for the other.
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Quick adds")
+                        .slLead()
+                        .foregroundStyle(SL.Ink.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    if large { whereTo.fixedSize(horizontal: false, vertical: true) }
+                }
+                if !large { whereTo.lineLimit(1) }
                 Spacer(minLength: SL.Space.s2)
                 Button { openAdd(heroMeal) } label: {
                     Text("See all")
@@ -732,8 +777,16 @@ struct NutritionHomeView: View {
                 .accessibilityHint("Opens all your foods, meals and recipes")
             }
             .padding(.horizontal, SL.Space.s1)
-            LazyVGrid(columns: columns, spacing: SL.Space.s2) {
-                ForEach(items) { quickCard($0) }
+            // A Grid, not a lazy one: the two cards of a row share one
+            // height, so a short name never sits above a gap of its own.
+            let perRow = columns.count
+            let rows = stride(from: 0, to: items.count, by: perRow).map { Array(items[$0 ..< min($0 + perRow, items.count)]) }
+            Grid(horizontalSpacing: SL.Space.s2, verticalSpacing: SL.Space.s2) {
+                ForEach(rows.indices, id: \.self) { index in
+                    GridRow {
+                        ForEach(rows[index]) { quickCard($0) }
+                    }
+                }
             }
         }
     }
@@ -755,7 +808,7 @@ struct NutritionHomeView: View {
         } label: {
             VStack(alignment: .leading, spacing: SL.Space.s2) {
                 // The name gets the card's whole width; the add sits by the numbers.
-                ((item.isFavorite ? Text(Image(systemName: "star.fill")).font(.system(size: 11, weight: .semibold)).foregroundColor(SL.Signal.action) + Text(" ") : Text(""))
+                ((item.isFavorite ? Text(Image(systemName: "star.fill")).font(.system(size: 11, weight: .semibold)).foregroundColor(SL.Ink.secondary) + Text(" ") : Text(""))
                     + Text(item.name).font(.sl(SL.TypeSize.body, SL.Weight.semibold)).foregroundColor(SL.Ink.primary))
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
@@ -775,15 +828,16 @@ struct NutritionHomeView: View {
                             .lineLimit(1)
                     }
                     Spacer(minLength: 0)
+                    // Plain until it is tapped; lime is the moment it lands.
                     SLGlyph(name: justAdded ? .check : .plus, size: 12, fixed: true)
-                        .foregroundStyle(justAdded ? SL.Signal.onAction : SL.Signal.action)
+                        .foregroundStyle(justAdded ? SL.Signal.onAction : SL.Ink.primary)
                         .frame(width: 28, height: 28)
-                        .background(Circle().fill(justAdded ? SL.Signal.action : SL.Signal.actionTint))
+                        .background(Circle().fill(justAdded ? SL.Signal.action : SL.Surface.raised2))
                         .contentTransition(.symbolEffect(.replace))
                 }
             }
             .padding(SL.Space.s3)
-            .frame(maxWidth: .infinity, minHeight: 96, alignment: .topLeading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .background(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous).fill(SL.Surface.raised))
             .overlay(
                 RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous)
@@ -918,24 +972,36 @@ struct NutritionHomeView: View {
             if let target { line += " · target\u{00A0}\(app.display.whole(Decimal(target)))\u{00A0}kcal" }
             return line
         }()
+        let figure = Group {
+            if let average = past.averageCalories {
+                (Text(app.display.whole(Decimal(average.rounded())))
+                    .font(.sl(SL.TypeSize.title, SL.Weight.bold))
+                    .foregroundColor(SL.Ink.primary)
+                 + Text(" kcal a day").font(.sl(SL.TypeSize.meta, SL.Weight.medium)).foregroundColor(SL.Ink.secondary))
+                    .slNumerals()
+            } else {
+                Text(partial > 0 ? "\(partial) partly logged \(partial == 1 ? "day" : "days")"
+                     : past.logged.isEmpty && weekPage > 0 ? "Nothing logged" : "No complete days yet")
+                    .slBody(SL.Weight.semibold)
+                    .foregroundStyle(SL.Ink.primary)
+            }
+        }
+        let pill = Group {
+            if let fit = past.averageFit, let average = past.averageCalories, let target { averagePill(fit, average: average, target: target) }
+        }
         return VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
-                if let average = past.averageCalories {
-                    (Text(app.display.whole(Decimal(average.rounded())))
-                        .font(.sl(SL.TypeSize.title, SL.Weight.bold))
-                        .foregroundColor(SL.Ink.primary)
-                     + Text(" kcal a day").font(.sl(SL.TypeSize.meta, SL.Weight.medium)).foregroundColor(SL.Ink.secondary))
-                        .slNumerals()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.8)
-                } else {
-                    Text(partial > 0 ? "\(partial) partly logged \(partial == 1 ? "day" : "days")"
-                         : past.logged.isEmpty && weekPage > 0 ? "Nothing logged" : "No complete days yet")
-                        .slBody(SL.Weight.semibold)
-                        .foregroundStyle(SL.Ink.primary)
+            // The verdict sits beside the average while both fit whole, and
+            // goes under it at the largest sizes rather than cutting it off.
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                    figure.lineLimit(1)
+                    Spacer(minLength: SL.Space.s2)
+                    pill
                 }
-                Spacer(minLength: SL.Space.s2)
-                if let fit = past.averageFit, let average = past.averageCalories, let target { averagePill(fit, average: average, target: target) }
+                VStack(alignment: .leading, spacing: SL.Space.s1) {
+                    figure.fixedSize(horizontal: false, vertical: true)
+                    pill
+                }
             }
             Text(basis)
                 .slMeta()
@@ -975,6 +1041,9 @@ struct NutritionHomeView: View {
 
     private static let chartHeight: CGFloat = 64
     private static let chartLabel: CGFloat = 14
+    /// How far the weekday under a bar may grow: three letters still fit a
+    /// seventh of the card.
+    private static let chartLabelScale: CGFloat = 1.6
 
     /// A bar a day against a dashed target line: lime on the goal, plain
     /// for a normal swing either way, amber only past a tenth of the goal.
@@ -1041,11 +1110,25 @@ struct NutritionHomeView: View {
                 }
                 .frame(height: Self.chartHeight)
                 VStack(spacing: 0) {
-                    Text(item.isToday ? "Today" : item.date.formatted(.dateTime.weekday(.abbreviated)))
-                        .font(.sl(SL.TypeSize.micro, isSelected ? SL.Weight.semibold : SL.Weight.medium))
-                        .foregroundStyle(isSelected ? SL.Ink.primary : SL.Ink.secondary)
+                    let weekday = Text(item.date.formatted(.dateTime.weekday(.abbreviated)))
+                    // "Today" where it fits whole, its weekday where it
+                    // doesn't; the highlight still says which day it is.
+                    Group {
+                        if item.isToday {
+                            ViewThatFits(in: .horizontal) {
+                                Text("Today")
+                                weekday
+                            }
+                        } else {
+                            weekday
+                        }
+                    }
+                    // Seven columns share the card: past this size the labels
+                    // would be cut to "…", so they stop growing here.
+                    .font(.slCapped(SL.TypeSize.micro, isSelected ? SL.Weight.semibold : SL.Weight.medium, maxScale: Self.chartLabelScale))
+                    .foregroundStyle(isSelected ? SL.Ink.primary : SL.Ink.secondary)
                     Text(item.date.formatted(.dateTime.day()))
-                        .font(.sl(SL.TypeSize.micro, SL.Weight.regular))
+                        .font(.slCapped(SL.TypeSize.micro, SL.Weight.regular, maxScale: Self.chartLabelScale))
                         .slNumerals()
                         .foregroundStyle(isSelected ? SL.Ink.primary : SL.Ink.tertiary)
                 }
@@ -1068,7 +1151,9 @@ struct NutritionHomeView: View {
 
     private func barLook(_ item: WeekDay) -> (fill: Color, label: Color) {
         // Today is still being eaten: the hero's lime, faint, until it ends.
-        if item.isToday { return (SL.Signal.action.opacity(0.4), SL.Ink.primary) }
+        // Today is still being eaten: white like the bar on top, lime once
+        // it reaches the goal.
+        if item.isToday { return (item.fit == .onGoal ? SL.Signal.action : SL.Ink.primary.opacity(0.4), SL.Ink.primary) }
         switch item.fit {
         case .onGoal: return (SL.Signal.action, SL.Ink.primary)
         case .over(let meaningful), .short(let meaningful):
@@ -1116,9 +1201,30 @@ struct NutritionHomeView: View {
     /// being changed.
     private var mealsSection: some View {
         let shownDay = shown
-        let count = shownDay.entries.count
         return VStack(alignment: .leading, spacing: SL.Space.s2) {
-            SLSectionHead(title: "Meals", meta: count == 0 ? nil : "\(count) \(count == 1 ? "food" : "foods") logged")
+            // Every earlier day, with the hour of each food, one tap away
+            // from the meals it is a history of.
+            HStack(alignment: .center, spacing: SL.Space.s2) {
+                Text("Meals")
+                    .slLead()
+                    .foregroundStyle(SL.Ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: SL.Space.s2)
+                Button { sheet = .history } label: {
+                    HStack(spacing: 6) {
+                        SLGlyph(name: .clock, size: 13)
+                        Text("History").slMeta(SL.Weight.semibold)
+                        SLGlyph(name: .chevronRight, size: 11)
+                    }
+                    .foregroundStyle(SL.Ink.secondary)
+                    .frame(minHeight: SL.Space.hitMin)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("Every day you logged, with the time of each food")
+            }
+            .padding(.horizontal, SL.Space.s1)
+            .padding(.vertical, -SL.Space.s2)
             VStack(spacing: 0) {
                 ForEach(Array(shownDay.sections.enumerated()), id: \.element.id) { index, section in
                     if index > 0 { SLHairline() }
@@ -1155,14 +1261,22 @@ struct NutritionHomeView: View {
         return HStack(spacing: SL.Space.s3) {
             Image(systemName: Self.symbol(section.meal))
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(section.isEmpty ? SL.Ink.tertiary : SL.Signal.action)
+                .foregroundStyle(section.isEmpty ? SL.Ink.tertiary : SL.Ink.secondary)
                 .frame(width: 22)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                // At the largest sizes the count goes under the name, so
+                // "Lunch" is never broken in two to make room for it.
+                let large = typeSize.isAccessibilitySize
+                let layout = large
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                    : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: SL.Space.s2))
+                layout {
                     Text(section.title)
                         .slBody(SL.Weight.semibold)
                         .foregroundStyle(SL.Ink.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                     if count > 0 {
                         Text("\(count) \(count == 1 ? "food" : "foods")")
                             .slMeta()
@@ -1175,8 +1289,9 @@ struct NutritionHomeView: View {
                     .slMeta()
                     .slNumerals()
                     .foregroundStyle(SL.Ink.secondary)
-                    .lineLimit(1)
+                    .lineLimit(large ? 3 : 1)
                     .minimumScaleFactor(0.85)
+                    .fixedSize(horizontal: false, vertical: large)
             }
             Spacer(minLength: SL.Space.s2)
             if !section.isEmpty {
@@ -1203,21 +1318,42 @@ struct NutritionHomeView: View {
 
     private func repeatRow(_ section: MealSection, from entries: [NutritionEntry]) -> some View {
         let kcal = entries.reduce(0) { $0 + $1.calories }
+        let large = typeSize.isAccessibilitySize
+        let label = HStack(spacing: SL.Space.s2) {
+            Image(systemName: "arrow.counterclockwise")
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(SL.Signal.action)
+            Text("Same as yesterday")
+                .foregroundStyle(SL.Ink.primary)
+                .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
+                .lineLimit(large ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: large)
+                .layoutPriority(1)
+        }
+        let total = Text(app.display.kcal(Decimal(kcal)))
+            .slMeta()
+            .slNumerals()
+            .foregroundStyle(SL.Ink.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
         return Button { repeatYesterday(section, entries) } label: {
-            HStack(spacing: SL.Space.s2) {
-                Image(systemName: "arrow.counterclockwise")
-                    .font(.system(size: 12, weight: .bold))
-                Text("Same as yesterday")
-                    .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
-                    .lineLimit(1)
-                    .layoutPriority(1)
-                Spacer(minLength: SL.Space.s2)
-                Text(app.display.kcal(Decimal(kcal)))
-                    .slMeta()
-                    .slNumerals()
-                    .foregroundStyle(SL.Ink.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+            // At the largest sizes the kcal goes under the words rather than
+            // cutting them off.
+            Group {
+                if large {
+                    VStack(alignment: .leading, spacing: 2) {
+                        label
+                        total
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, SL.Space.s1)
+                } else {
+                    HStack(spacing: SL.Space.s2) {
+                        label
+                        Spacer(minLength: SL.Space.s2)
+                        total
+                    }
+                }
             }
             .foregroundStyle(SL.Signal.action)
             .padding(.leading, SL.Space.s4 + 22 + SL.Space.s3)
@@ -1258,10 +1394,11 @@ struct NutritionHomeView: View {
                         .accessibilityAddTraits(isOpen ? .isSelected : [])
                 }
                 Button { openAdd(section.meal) } label: {
+                    // Plain: Log food is the one lime button on this screen.
                     SLGlyph(name: .plus, size: 14, fixed: true)
-                        .foregroundStyle(SL.Signal.action)
+                        .foregroundStyle(SL.Ink.primary)
                         .frame(width: 34, height: 34)
-                        .background(Circle().fill(SL.Signal.actionTint))
+                        .background(Circle().fill(SL.Surface.raised2))
                         .frame(minWidth: SL.Space.hitMin, minHeight: SL.Space.hitMin)
                         .contentShape(Rectangle())
                 }

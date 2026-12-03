@@ -446,8 +446,8 @@ export function TrainingHomeView({
       <span
         style={{
           ...slFont(SL.TypeSize.meta, SL.Weight.semibold),
-          color: SL.Signal.action,
-          background: SL.Signal.actionTint,
+          color: SL.Ink.primary,
+          background: SL.Surface.raised2,
           borderRadius: 999,
           minHeight: 32,
           padding: `0 ${SL.Space.s3}px`,
@@ -458,9 +458,9 @@ export function TrainingHomeView({
           maxWidth: "100%",
         }}
       >
-        <SFSymbol name="calendar" size={12} weight={700} color={SL.Signal.action} />
+        <SFSymbol name="calendar" size={12} weight={700} color={SL.Ink.primary} />
         <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", minWidth: 0 }}>{app.planName}</span>
-        <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.medium), opacity: 0.75, flexShrink: 0 }}>· Change</span>
+        <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.medium), color: SL.Ink.secondary, flexShrink: 0 }}>· Change</span>
       </span>
     </SLPress>
   );
@@ -568,13 +568,14 @@ export function TrainingHomeView({
               position: "absolute",
               inset: 0,
               borderRadius: "50%",
-              border: `1.5px solid ${colorOpacity(SL.Signal.action, 0.5)}`,
+              border: `1.5px solid ${colorOpacity(SL.Ink.primary, 0.4)}`,
               opacity: breathes ? undefined : 1,
               animation: breathes ? "sl-training-breathe 1.6s ease-out 0.8s infinite both" : undefined,
             }}
           />
-          <div style={{ position: "absolute", inset: -4, borderRadius: "50%", background: colorOpacity(SL.Signal.action, 0.12) }} />
-          {circle({ boxShadow: `inset 0 0 0 2px ${SL.Signal.action}` }, <div style={{ width: 8, height: 8, borderRadius: "50%", background: SL.Signal.action }} />)}
+          {/* White until it is trained: lime is for days done. */}
+          <div style={{ position: "absolute", inset: -4, borderRadius: "50%", background: colorOpacity(SL.Ink.primary, 0.08) }} />
+          {circle({ boxShadow: `inset 0 0 0 2px ${SL.Ink.primary}` }, <div style={{ width: 8, height: 8, borderRadius: "50%", background: SL.Ink.primary }} />)}
         </div>
       );
     }
@@ -649,9 +650,8 @@ export function TrainingHomeView({
     if (lit) {
       return `radial-gradient(circle 380px at 50% 0%, ${colorOpacity(SL.Signal.action, 0.28)} 0px, ${colorOpacity(SL.Signal.action, 0.06)} 190px, transparent 380px), ${base}`;
     }
-    if (streak.weeks > 0) {
-      return `radial-gradient(circle 300px at 100% 0%, ${colorOpacity(SL.Signal.action, 0.16)} 0px, transparent 300px), ${base}`;
-    }
+    // Lime only once it is earned: the week done.
+    void streak;
     return base;
   };
 
@@ -720,8 +720,8 @@ export function TrainingHomeView({
       aria-label={`${title}. ${detail}`}
       style={{ alignSelf: "stretch", display: "flex", alignItems: "center", gap: SL.Space.s3, padding: `${SL.Space.s2}px ${SL.Space.s3}px`, borderRadius: SL.Radius.lg, background: SL.Surface.raised, textAlign: "left" }}
     >
-      <span style={{ width: 34, height: 34, borderRadius: SL.Radius.md, background: SL.Signal.actionTint, display: "grid", placeItems: "center", flexShrink: 0 }}>
-        <SFSymbol name={symbol} size={14} weight={600} color={SL.Signal.action} />
+      <span style={{ width: 34, height: 34, borderRadius: SL.Radius.md, background: SL.Surface.raised2, display: "grid", placeItems: "center", flexShrink: 0 }}>
+        <SFSymbol name={symbol} size={14} weight={600} color={SL.Ink.secondary} />
       </span>
       <VStack alignment="leading" spacing={0} style={{ flex: "1 1 0", minWidth: 0 }}>
         <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={1}>
@@ -736,10 +736,10 @@ export function TrainingHomeView({
   );
 
   const startQuestion = (
-    <div style={{ position: "relative", alignSelf: "stretch", padding: `${SL.Space.s3}px ${SL.Space.s4}px`, borderRadius: SL.Radius.xl, background: SL.Signal.actionTint }}>
+    <div style={{ position: "relative", alignSelf: "stretch", padding: `${SL.Space.s3}px ${SL.Space.s4}px`, borderRadius: SL.Radius.xl, background: SL.Surface.raised2 }}>
       <VStack alignment="leading" spacing={SL.Space.s2}>
         <HStack alignment="firstTextBaseline" style={{ alignSelf: "stretch" }}>
-          <SLOverline text="Welcome" color={SL.Signal.action} />
+          <SLOverline text="Welcome" />
           <Spacer />
           <button
             type="button"
@@ -761,7 +761,7 @@ export function TrainingHomeView({
           {startOption("figure.strengthtraining.traditional", "Freestyle", "Pick machines as you go", () => choose({ kind: "freestyle" }))}
         </VStack>
       </VStack>
-      <StrokeBorder radius={SL.Radius.xl} color={colorOpacity(SL.Signal.action, 0.35)} />
+      <StrokeBorder radius={SL.Radius.xl} color={SL.Surface.hairlineStrong} />
     </div>
   );
 
@@ -883,21 +883,21 @@ export function TrainingHomeView({
     </HStack>
   );
 
-  /** One line, not a card: the lifts the engine says can go up today. "↑ 7 lifts can go up today · Flat bench 102.5 kg". */
+  /** One line, not a card: the lifts the engine says can go up today, on a plain pill — lime is Start's own. "↑ 7 lifts can go up today · Flat bench 102.5 kg". */
   const readyLine = (lifts: ReadyLift[]) => (
     <HStack
       spacing={SL.Space.s2}
       style={{
         alignSelf: "stretch",
-        color: SL.Signal.action,
+        color: SL.Ink.primary,
         padding: `${SL.Space.s2}px ${SL.Space.s3}px`,
         borderRadius: SL.Radius.md,
-        background: SL.Signal.actionTint,
+        background: SL.Surface.raised2,
         marginTop: SL.Space.s4,
       }}
     >
-      <SLGlyph name="trendUp" size={14} fixed />
-      <Text size={SL.TypeSize.meta} weight={SL.Weight.semibold} numerals color={SL.Signal.action} lineLimit={2}>
+      <SLGlyph name="trendUp" size={14} fixed color={SL.Ink.secondary} />
+      <Text size={SL.TypeSize.meta} weight={SL.Weight.semibold} numerals color={SL.Ink.primary} lineLimit={2}>
         {lifts.length === 1 ? "Heavier today: " : `Heavier today on ${lifts.length} lifts, like `}
         <span style={{ fontWeight: SL.Weight.regular }}>{`${lifts[0].name} ${NumberDisplay.kg(app.display, lifts[0].toKg)}`}</span>
       </Text>
@@ -999,7 +999,7 @@ export function TrainingHomeView({
     const isDone = session !== undefined && (!day.isToday || paused === undefined);
     const name = day.isToday ? "TODAY" : WeekPlan.fullWeekday(day.date).toUpperCase();
     const state = isDone ? " · DONE" : day.isPast && AgendaDay.plannedDay(day) !== undefined && !day.isToday ? " · NOT LOGGED" : "";
-    const headInk = content.isRest ? SL.Signal.recovery : isDone || day.isToday ? SL.Signal.action : SL.Ink.secondary;
+    const headInk = content.isRest ? SL.Signal.recovery : isDone ? SL.Signal.action : SL.Ink.secondary;
     const focus = isDone ? undefined : content.focus;
     const statItems = stats(day, workout, isDone);
     const lifts = day.isToday && !isDone && workout !== undefined && !content.isRest ? app.liftsReady({ in: workout }) : [];
@@ -1161,8 +1161,8 @@ export function TrainingHomeView({
         aria-label={`Next session: ${workout.short}, ${whenLabel(day)}, ${sets} sets, about ${minutes} minutes`}
       >
         <HStack spacing={SL.Space.s3} style={{ paddingLeft: SL.Space.s5, paddingRight: SL.Space.s5, paddingTop: SL.Space.s4, paddingBottom: SL.Space.s4 }}>
-          <div style={{ width: 44, height: 44, borderRadius: SL.Radius.md, background: SL.Signal.actionTint, display: "grid", placeItems: "center", flexShrink: 0 }}>
-            <SLWorkoutSymbol dayName={workout.short} size={20} color={SL.Signal.action} />
+          <div style={{ width: 44, height: 44, borderRadius: SL.Radius.md, background: SL.Surface.raised2, display: "grid", placeItems: "center", flexShrink: 0 }}>
+            <SLWorkoutSymbol dayName={workout.short} size={20} color={SL.Ink.primary} />
           </div>
           <VStack alignment="leading" spacing={2} style={{ minWidth: 0 }}>
             <Text size={SL.TypeSize.micro} weight={SL.Weight.bold} tracking={0.8} color={SL.Ink.secondary} lineLimit={1} style={{ maxWidth: "100%" }}>
@@ -1199,12 +1199,13 @@ export function TrainingHomeView({
         padding: SL.Space.s4,
         borderRadius: SL.Radius.xl,
         background: SL.Surface.raised,
-        border: `1px dashed ${colorOpacity(SL.Signal.action, 0.35)}`,
+        border: `1px dashed ${SL.Surface.hairlineStrong}`,
         textAlign: "left",
       }}
     >
-      <span style={{ width: 52, height: 52, borderRadius: "50%", background: SL.Signal.action, display: "grid", placeItems: "center", flexShrink: 0 }}>
-        <SFSymbol name="plus" size={20} weight={700} color={SL.Signal.onAction} />
+      {/* Plain: Start training is the one lime button on Training. */}
+      <span style={{ width: 52, height: 52, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center", flexShrink: 0 }}>
+        <SFSymbol name="plus" size={20} weight={700} color={SL.Ink.primary} />
       </span>
       <VStack alignment="leading" spacing={2} style={{ minWidth: 0, flex: "1 1 0" }}>
         <Text size={SL.TypeSize.lead} weight={SL.Weight.bold} color={SL.Ink.primary}>
@@ -1244,8 +1245,8 @@ export function TrainingHomeView({
           aria-label={`${workout.name}, ${count}, about ${minutes} minutes`}
           style={{ ...tileStyle, background: SL.Surface.raised, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}` }}
         >
-          <span style={{ width: 40, height: 40, borderRadius: SL.Radius.md, background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-            <SFSymbol name="square.stack.3d.up.fill" size={16} weight={600} color={SL.Signal.action} />
+          <span style={{ width: 40, height: 40, borderRadius: SL.Radius.md, background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
+            <SFSymbol name="square.stack.3d.up.fill" size={16} weight={600} color={SL.Ink.secondary} />
           </span>
           <Spacer minLength={SL.Space.s2} />
           <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={2}>{workout.name}</Text>
@@ -1278,8 +1279,8 @@ export function TrainingHomeView({
               aria-label={`Start ${workout.name}`}
               style={{ width: SL.Space.hitMin, height: SL.Space.hitMin, display: "grid", placeItems: "center", background: "transparent" }}
             >
-              <span style={{ width: 36, height: 36, borderRadius: "50%", background: SL.Signal.action, display: "grid", placeItems: "center" }}>
-                <SFSymbol name="play.fill" size={13} weight={700} color={SL.Signal.onAction} />
+              <span style={{ width: 36, height: 36, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
+                <SFSymbol name="play.fill" size={13} weight={700} color={SL.Ink.primary} />
               </span>
             </SLPress>
           )}
@@ -1313,10 +1314,10 @@ export function TrainingHomeView({
               className="sl-pressable"
               onClick={() => setSheet({ kind: "newWorkout" })}
               aria-label="New workout"
-              style={{ display: "flex", alignItems: "center", gap: 4, minHeight: SL.Space.hitMin, color: SL.Signal.action, background: "transparent", flexShrink: 0 }}
+              style={{ display: "flex", alignItems: "center", gap: 4, minHeight: SL.Space.hitMin, color: SL.Ink.secondary, background: "transparent", flexShrink: 0 }}
             >
-              <SFSymbol name="plus" size={12} weight={700} color={SL.Signal.action} />
-              <Text {...slMeta(SL.Weight.semibold)} color={SL.Signal.action}>
+              <SFSymbol name="plus" size={12} weight={700} color={SL.Ink.secondary} />
+              <Text {...slMeta(SL.Weight.semibold)} color={SL.Ink.secondary}>
                 New
               </Text>
             </button>

@@ -242,6 +242,26 @@ struct NutritionPlan {
         }
     }
 
+    /// The weigh-in check while it cannot judge yet. The card on Nutrition
+    /// leads with it then: the week card right above already says how the
+    /// eating went, and the scale is what only the plan can speak for.
+    var trendPending: GoalCheck? {
+        guard isSetUp, let check, !trendDecides else { return nil }
+        return check
+    }
+
+    /// What eating against your own target came to, for the plan sheet's
+    /// "Your average" row: the same judgement as the week card's.
+    var averageStatus: EnergyCheck.Status? {
+        guard enough, calorieTarget != nil, let fit = history.averageFit else { return nil }
+        switch fit {
+        case .onGoal: return .good
+        case .over(true): return .high
+        case .short(true): return .low
+        default: return nil
+        }
+    }
+
     var symbol: String {
         guard isSetUp else { return "scope" }
         switch tone {
@@ -279,10 +299,14 @@ enum PlanCopy {
 /// the plan estimates. One clear way in.
 struct NutritionPlanCard: View {
     @Environment(AppState.self) private var app
+    @Environment(\.dynamicTypeSize) private var typeSize
     let plan: NutritionPlan
     let onOpen: () -> Void
 
     var body: some View {
+        // Until the scale can judge, the card speaks for the scale; the week
+        // card above it already says how the eating went.
+        let pending = plan.trendPending
         Button(action: onOpen) {
             VStack(alignment: .leading, spacing: SL.Space.s3) {
                 HStack(spacing: SL.Space.s2) {
@@ -291,17 +315,17 @@ struct NutritionPlanCard: View {
                     SLGlyph(name: .chevronRight, size: 12).foregroundStyle(SL.Ink.tertiary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
-                    Image(systemName: plan.symbol)
+                    Image(systemName: pending == nil ? plan.symbol : "hourglass")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(plan.ink)
+                        .foregroundStyle(pending == nil ? plan.ink : SL.Ink.secondary)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(plan.headline).slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
-                        Text(plan.sentence)
+                        Text(pending?.headline ?? plan.headline).slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
+                        Text(pending?.detail(app.display) ?? plan.sentence)
                             .slMeta().slNumerals()
                             .foregroundStyle(SL.Ink.secondary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
-                        if let basis = plan.basis {
+                        if pending == nil, let basis = plan.basis {
                             Text(basis)
                                 .font(.sl(SL.TypeSize.micro, SL.Weight.medium))
                                 .slNumerals()
@@ -312,15 +336,21 @@ struct NutritionPlanCard: View {
                 }
                 if plan.isSetUp {
                     SLHairline()
-                    HStack(spacing: 0) {
+                    // Three columns while they fit; at the largest sizes a
+                    // figure a line, so none is squeezed against a divider.
+                    let large = typeSize.isAccessibilitySize
+                    let layout = large
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: SL.Space.s2))
+                        : AnyLayout(HStackLayout(spacing: 0))
+                    layout {
                         figure(plan.latestKg.map { "\(PlanCopy.kg($0)) kg" } ?? "—", trendLabel)
-                        divider
+                        if !large { divider }
                         if let kcal = plan.targets?.calories, kcal > 0 {
                             figure("\(PlanCopy.thousands(kcal))", "kcal target")
                         } else {
                             figure(plan.energy.map { PlanCopy.thousands(($0.calorieRange.lowerBound + $0.calorieRange.upperBound) / 2) } ?? "—", "kcal estimate")
                         }
-                        divider
+                        if !large { divider }
                         if let protein = plan.targets?.protein, protein > 0 {
                             figure("\(protein) g", "protein target")
                         } else {
@@ -345,7 +375,7 @@ struct NutritionPlanCard: View {
             .padding(SL.Space.s4)
             .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
             .overlay(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                .strokeBorder(plan.tone == .attention && plan.isSetUp ? SL.Signal.attention.opacity(0.4) : SL.Surface.hairline, lineWidth: 1))
+                .strokeBorder(pending == nil && plan.tone == .attention && plan.isSetUp ? SL.Signal.attention.opacity(0.4) : SL.Surface.hairline, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(SLPressStyle(scale: 0.98))
@@ -362,12 +392,23 @@ struct NutritionPlanCard: View {
         Rectangle().fill(SL.Surface.hairline).frame(width: 1, height: 30)
     }
 
+    @ViewBuilder
     private func figure(_ value: String, _ label: String) -> some View {
-        VStack(spacing: 2) {
-            Text(value).font(.sl(SL.TypeSize.lead, SL.Weight.bold)).slNumerals().foregroundStyle(SL.Ink.primary).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.sl(SL.TypeSize.micro, SL.Weight.medium)).slNumerals().foregroundStyle(SL.Ink.secondary).lineLimit(1).minimumScaleFactor(0.8)
+        let number = Text(value).font(.sl(SL.TypeSize.lead, SL.Weight.bold)).slNumerals().foregroundStyle(SL.Ink.primary).lineLimit(1).minimumScaleFactor(0.7)
+        let caption = Text(label).font(.sl(SL.TypeSize.micro, SL.Weight.medium)).slNumerals().foregroundStyle(SL.Ink.secondary)
+        if typeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 0) {
+                number
+                caption.fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(spacing: 2) {
+                number
+                caption.lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity)
         }
-        .frame(maxWidth: .infinity)
     }
 }
 
@@ -458,12 +499,14 @@ struct NutritionPlanSheet: View {
     }
 
     private func row(icon: String, title: String, value: String, detail: String?, action: String, perform: @escaping () -> Void) -> some View {
+        // Plain: the sheet's one lime button is the estimate's "Use …", and
+        // lime elsewhere here means a target was met.
         HStack(spacing: SL.Space.s3) {
             Image(systemName: icon)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(SL.Signal.action)
+                .foregroundStyle(SL.Ink.secondary)
                 .frame(width: 36, height: 36)
-                .background(Circle().fill(SL.Signal.actionTint))
+                .background(Circle().fill(SL.Surface.raised2))
             VStack(alignment: .leading, spacing: 1) {
                 Text(title).slMeta().foregroundStyle(SL.Ink.secondary)
                 Text(value).slBody(SL.Weight.semibold).slNumerals().foregroundStyle(SL.Ink.primary)
@@ -472,10 +515,10 @@ struct NutritionPlanSheet: View {
             Spacer(minLength: SL.Space.s2)
             Button(action, action: perform)
                 .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
-                .foregroundStyle(SL.Signal.action)
+                .foregroundStyle(SL.Ink.primary)
                 .padding(.horizontal, SL.Space.s3)
                 .frame(minHeight: 36)
-                .background(Capsule().strokeBorder(SL.Signal.action.opacity(0.5), lineWidth: 1))
+                .background(Capsule().fill(SL.Surface.raised2))
                 .buttonStyle(.plain)
         }
         .padding(SL.Space.s3)
@@ -560,12 +603,19 @@ struct NutritionPlanSheet: View {
                 scienceRow("Estimate for a \(goal?.title.lowercased() ?? "goal")", PlanCopy.kcal(energy.calorieRange),
                            "Maintenance \(paceWords)", status: nil)
                 SLHairline()
+                // Your target is yours: next to the estimate it gets words,
+                // not a warning. Your average is judged against your target,
+                // as the week card judges it, so the sheet never says "On
+                // target" in one place and "Too low" in the next.
                 scienceRow(plan.targetIsEstimate ? "Your target · taken from this estimate" : "Your target · set by you",
                            app.targets.map { "\(PlanCopy.thousands($0.calories)) kcal" } ?? "None set",
-                           targetWords(energy.target) + ". Every screen uses this one.", status: energy.target)
+                           targetWords(energy.target) + ". Every screen uses this one.",
+                           status: app.targets == nil ? energy.target : nil)
                 SLHairline()
                 scienceRow("Your average · last 14 days", energy.averageKcal.map { "\(PlanCopy.thousands($0)) kcal a day" } ?? "Not enough logged",
-                           intakeWords(energy), status: energy.intake)
+                           intakeWords(energy),
+                           status: app.targets == nil ? energy.intake : plan.averageStatus,
+                           judgedByTarget: app.targets != nil)
                 SLHairline()
                 scienceRow("Protein", energy.averageProtein.map { "\($0) g a day" } ?? "Not enough logged",
                            "Aim for \(energy.proteinRange.lowerBound)–\(energy.proteinRange.upperBound) g", status: energy.protein)
@@ -606,8 +656,8 @@ struct NutritionPlanSheet: View {
     private func targetWords(_ status: EnergyCheck.Status) -> String {
         switch status {
         case .good: return "Inside the estimate"
-        case .high: return "Above the estimate for your goal"
-        case .low: return "Below the estimate for your goal"
+        case .high: return "Above the estimate for your goal; your weigh-ins will tell which is right"
+        case .low: return "Below the estimate for your goal; your weigh-ins will tell which is right"
         case .unknown: return "Set one below, or in Targets"
         }
     }
@@ -616,6 +666,16 @@ struct NutritionPlanSheet: View {
         let complete = plan.history.complete.count
         let partial = plan.history.partial.count
         let days = "\(complete) complete \(complete == 1 ? "day" : "days")" + (partial > 0 ? ", \(partial) partly logged left out" : "")
+        if let target = app.targets?.calories, target > 0, energy.averageKcal != nil {
+            let words: String
+            switch plan.history.averageFit {
+            case .onGoal?: words = "Within 100 kcal of your target"
+            case .over?: words = "Over your \(PlanCopy.thousands(target)) kcal target"
+            case .short?: words = "Under your \(PlanCopy.thousands(target)) kcal target"
+            default: words = "Against your \(PlanCopy.thousands(target)) kcal target"
+            }
+            return "\(words) · \(days)"
+        }
         switch energy.intake {
         case .good: return "Inside the estimate · \(days)"
         case .high: return "Above the estimate · \(days)"
@@ -624,7 +684,7 @@ struct NutritionPlanSheet: View {
         }
     }
 
-    private func scienceRow(_ title: String, _ value: String, _ detail: String, status: EnergyCheck.Status?) -> some View {
+    private func scienceRow(_ title: String, _ value: String, _ detail: String, status: EnergyCheck.Status?, judgedByTarget: Bool = false) -> some View {
         HStack(alignment: .top, spacing: SL.Space.s3) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).slMeta().foregroundStyle(SL.Ink.secondary)
@@ -632,18 +692,18 @@ struct NutritionPlanSheet: View {
                 Text(detail).slMeta().slNumerals().foregroundStyle(SL.Ink.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: SL.Space.s2)
-            if let status { badge(status) }
+            if let status { badge(status, judgedByTarget: judgedByTarget) }
         }
         .padding(SL.Space.s3)
         .accessibilityElement(children: .combine)
     }
 
-    private func badge(_ status: EnergyCheck.Status) -> some View {
+    private func badge(_ status: EnergyCheck.Status, judgedByTarget: Bool = false) -> some View {
         let (text, ink, symbol): (String, Color, String) = {
             switch status {
             case .good: return ("On target", SL.Signal.action, "checkmark")
-            case .high: return ("Too high", SL.Signal.attention, "arrow.up")
-            case .low: return ("Too low", SL.Signal.attention, "arrow.down")
+            case .high: return (judgedByTarget ? "Over target" : "Too high", SL.Signal.attention, "arrow.up")
+            case .low: return (judgedByTarget ? "Under target" : "Too low", SL.Signal.attention, "arrow.down")
             case .unknown: return ("No data", SL.Ink.secondary, "minus")
             }
         }()

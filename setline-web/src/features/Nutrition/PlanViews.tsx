@@ -291,6 +291,27 @@ export const NutritionPlan = {
     if (tone === "attention") return "exclamationmark.triangle.fill";
     return NutritionPlan.enough(self) ? "equal.circle.fill" : "hourglass";
   },
+
+  /**
+   * The weigh-in check while it cannot judge yet. The card on Nutrition leads
+   * with it then: the week card right above already says how the eating went,
+   * and the scale is what only the plan can speak for.
+   */
+  trendPending(self: NutritionPlan): GoalCheck | undefined {
+    if (!NutritionPlan.isSetUp(self) || self.check === undefined || NutritionPlan.trendDecides(self)) return undefined;
+    return self.check;
+  },
+
+  /** What eating against your own target came to, for the sheet's "Your average" row: the week card's judgement. */
+  averageStatus(self: NutritionPlan): EnergyCheck_Status | undefined {
+    if (!NutritionPlan.enough(self) || NutritionPlan.calorieTarget(self) === undefined) return undefined;
+    const fit = NutritionHistory.averageFit(self.history);
+    if (fit === undefined) return undefined;
+    if (fit.kind === "onGoal") return "good";
+    if (fit.kind === "over" && fit.meaningful) return "high";
+    if (fit.kind === "short" && fit.meaningful) return "low";
+    return undefined;
+  },
 };
 
 /** The verdict's mark, inline with its headline: no circle behind it. */
@@ -312,7 +333,13 @@ function PlanSymbol({ plan, size }: { plan: NutritionPlan; size: number }) {
  * plan estimates. One clear way in.
  */
 export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpen: () => void }) {
+  const app = useApp();
   const setUp = NutritionPlan.isSetUp(plan);
+  // Until the scale can judge, the card speaks for the scale; the week card
+  // above it already says how the eating went.
+  const pending = NutritionPlan.trendPending(plan);
+  const headline = pending ? GoalCheckExt.headline(pending) : NutritionPlan.headline(plan);
+  const sentence = pending ? GoalCheckExt.detail(pending, app.display) : NutritionPlan.sentence(plan);
   const weekly = plan.check?.weeklyKg;
   const figure = (value: string, label: string) => (
     <VStack spacing={2} style={{ flex: "1 1 0", minWidth: 0 }}>
@@ -322,14 +349,14 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
   );
   const divider = <div style={{ width: 1, height: 30, background: SL.Surface.hairline, flexShrink: 0 }} />;
   const energy = plan.energy;
-  const basis = NutritionPlan.basis(plan);
+  const basis = pending ? undefined : NutritionPlan.basis(plan);
   const estimate = NutritionPlan.estimateLine(plan);
   const kcalTarget = plan.targets?.calories;
   const proteinTarget = plan.targets?.protein;
   return (
     <Pressable
       onPress={onOpen}
-      aria-label={`${NutritionPlan.headline(plan)}. ${NutritionPlan.sentence(plan)}${basis ? ` ${basis}` : ""} Opens your plan.`}
+      aria-label={`${headline}. ${sentence}${basis ? ` ${basis}` : ""} Opens your plan.`}
       style={(pressed) => ({
         display: "block",
         width: "100%",
@@ -337,7 +364,7 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
         padding: SL.Space.s4,
         background: SL.Surface.raised,
         borderRadius: SL.Radius.xl,
-        boxShadow: `inset 0 0 0 1px ${NutritionPlan.tone(plan) === "attention" && setUp ? colorOpacity(SL.Signal.attention, 0.4) : SL.Surface.hairline}`,
+        boxShadow: `inset 0 0 0 1px ${!pending && NutritionPlan.tone(plan) === "attention" && setUp ? colorOpacity(SL.Signal.attention, 0.4) : SL.Surface.hairline}`,
         transform: pressed ? "scale(0.98)" : undefined,
         transition: "transform 120ms ease-out",
       })}
@@ -349,10 +376,16 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
           <SLGlyph name="chevronRight" size={12} color={SL.Ink.tertiary} />
         </HStack>
         <HStack alignment="top" spacing={SL.Space.s2}>
-          <PlanSymbol plan={plan} size={15} />
+          {pending ? (
+            <span aria-hidden style={{ flexShrink: 0, alignSelf: "flex-start", paddingTop: 3 }}>
+              <GoalSymbol name="hourglass" size={15} weight={700} color={SL.Ink.secondary} />
+            </span>
+          ) : (
+            <PlanSymbol plan={plan} size={15} />
+          )}
           <VStack alignment="leading" spacing={3} style={{ minWidth: 0 }}>
-            <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>{NutritionPlan.headline(plan)}</Text>
-            <Text {...slMeta()} numerals color={SL.Ink.secondary}>{NutritionPlan.sentence(plan)}</Text>
+            <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>{headline}</Text>
+            <Text {...slMeta()} numerals color={SL.Ink.secondary}>{sentence}</Text>
             {basis !== undefined && <Text size={SL.TypeSize.micro} weight={SL.Weight.medium} numerals color={SL.Ink.tertiary}>{basis}</Text>}
           </VStack>
         </HStack>
@@ -431,9 +464,10 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
         minHeight: 36,
         padding: `0 ${SL.Space.s3}px`,
         borderRadius: 999,
-        background: "transparent",
-        boxShadow: `inset 0 0 0 1px ${colorOpacity(SL.Signal.action, 0.5)}`,
-        color: SL.Signal.action,
+        // Plain: the sheet's one lime button is the estimate's "Use …", and
+        // lime elsewhere here means a target was met.
+        background: SL.Surface.raised2,
+        color: SL.Ink.primary,
         fontFamily: "Archivo, system-ui, sans-serif",
         fontSize: SL.TypeSize.meta,
         fontWeight: SL.Weight.semibold,
@@ -446,8 +480,8 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
 
   const row = (icon: string, title: string, value: string, detail: string | undefined, action: string, perform: () => void) => (
     <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s3 }}>
-      <div style={{ width: 36, height: 36, borderRadius: "50%", background: SL.Signal.actionTint, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
-        {icon === "scope" ? <SFSymbol name="target" size={14} weight={600} color={SL.Signal.action} /> : <SFSymbol name={icon} size={14} weight={600} color={SL.Signal.action} />}
+      <div style={{ width: 36, height: 36, borderRadius: "50%", background: SL.Surface.raised2, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        {icon === "scope" ? <SFSymbol name="target" size={14} weight={600} color={SL.Ink.secondary} /> : <SFSymbol name={icon} size={14} weight={600} color={SL.Ink.secondary} />}
       </div>
       <VStack alignment="leading" spacing={1} style={{ minWidth: 0 }}>
         <Text {...slMeta()} color={SL.Ink.secondary}>{title}</Text>
@@ -459,14 +493,14 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
     </HStack>
   );
 
-  const badge = (status: EnergyCheck_Status) => {
+  const badge = (status: EnergyCheck_Status, judgedByTarget = false) => {
     const [text, color, symbol] =
       status === "good"
         ? ["On target", SL.Signal.action, "checkmark"]
         : status === "high"
-          ? ["Too high", SL.Signal.attention, "arrow.up"]
+          ? [judgedByTarget ? "Over target" : "Too high", SL.Signal.attention, "arrow.up"]
           : status === "low"
-            ? ["Too low", SL.Signal.attention, "arrow.down"]
+            ? [judgedByTarget ? "Under target" : "Too low", SL.Signal.attention, "arrow.down"]
             : ["No data", SL.Ink.secondary, "minus"];
     return (
       <HStack spacing={4} style={{ padding: "0 8px", minHeight: 24, borderRadius: 999, background: colorOpacity(color, 0.14), flexShrink: 0 }}>
@@ -476,7 +510,7 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
     );
   };
 
-  const scienceRow = (title: string, value: string, detail: string, status?: EnergyCheck_Status) => (
+  const scienceRow = (title: string, value: string, detail: string, status?: EnergyCheck_Status, judgedByTarget = false) => (
     <HStack alignment="top" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s3 }}>
       <VStack alignment="leading" spacing={2} style={{ minWidth: 0 }}>
         <Text {...slMeta()} color={SL.Ink.secondary}>{title}</Text>
@@ -484,7 +518,7 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
         <Text {...slMeta()} numerals color={SL.Ink.secondary}>{detail}</Text>
       </VStack>
       <Spacer minLength={SL.Space.s2} />
-      {status !== undefined && badge(status)}
+      {status !== undefined && badge(status, judgedByTarget)}
     </HStack>
   );
 
@@ -521,11 +555,23 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
   const goalName = goal ? WeightGoal.title(goal).toLowerCase() : "goal";
   const paceWords = goal === "cut" ? "minus 0.5–1 % of your weight a week" : goal === "leanBulk" || goal === "bulk" ? "plus a slow weekly gain" : "held steady";
   const targetWords = (s: EnergyCheck_Status) =>
-    s === "good" ? "Inside the estimate" : s === "high" ? "Above the estimate for your goal" : s === "low" ? "Below the estimate for your goal" : "Set one below, or in Targets";
+    s === "good" ? "Inside the estimate"
+      : s === "high" ? "Above the estimate for your goal; your weigh-ins will tell which is right"
+      : s === "low" ? "Below the estimate for your goal; your weigh-ins will tell which is right"
+      : "Set one below, or in Targets";
   const intakeWords = (s: EnergyCheck_Status) => {
     const complete = NutritionHistory.complete(plan.history).length;
     const partial = NutritionHistory.partial(plan.history).length;
     const days = `${complete} complete ${complete === 1 ? "day" : "days"}${partial > 0 ? `, ${partial} partly logged left out` : ""}`;
+    const target = app.targets?.calories;
+    if (target !== undefined && target > 0 && energy?.averageKcal !== undefined) {
+      const fit = NutritionHistory.averageFit(plan.history);
+      const words = fit?.kind === "onGoal" ? "Within 100 kcal of your target"
+        : fit?.kind === "over" ? `Over your ${PlanCopy.thousands(target)} kcal target`
+        : fit?.kind === "short" ? `Under your ${PlanCopy.thousands(target)} kcal target`
+        : `Against your ${PlanCopy.thousands(target)} kcal target`;
+      return `${words} · ${days}`;
+    }
     return s === "good" ? `Inside the estimate · ${days}`
       : s === "high" ? `Above the estimate · ${days}`
       : s === "low" ? `Below the estimate · ${days}`
@@ -642,14 +688,18 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
                   NutritionPlan.targetIsEstimate(plan) ? "Your target · taken from this estimate" : "Your target · set by you",
                   app.targets ? `${PlanCopy.thousands(app.targets.calories)} kcal` : "None set",
                   `${targetWords(energy.target)}. Every screen uses this one.`,
-                  energy.target,
+                  // Your target is yours: next to the estimate it gets words,
+                  // not a warning. Your average is judged against your
+                  // target, as the week card judges it.
+                  app.targets ? undefined : energy.target,
                 )}
                 <SLHairline style={{ alignSelf: "stretch" }} />
                 {scienceRow(
                   "Your average · last 14 days",
                   energy.averageKcal !== undefined ? `${PlanCopy.thousands(energy.averageKcal)} kcal a day` : "Not enough logged",
                   intakeWords(energy.intake),
-                  energy.intake,
+                  app.targets ? NutritionPlan.averageStatus(plan) : energy.intake,
+                  app.targets !== undefined,
                 )}
                 <SLHairline style={{ alignSelf: "stretch" }} />
                 {scienceRow(
