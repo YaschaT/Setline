@@ -392,14 +392,14 @@ export function GoalCheckCard({ check, weeksOnTrack, onChangeGoal }: { check: Go
    */
   const eatenLine = ((): string | undefined => {
     const history = app.nutritionHistory();
-    const logged = NutritionHistory.logged(history);
+    const complete = NutritionHistory.complete(history);
     const average = NutritionHistory.averageCalories(history);
-    if (!(logged.length >= 3) || average === undefined) return undefined;
+    if (!(complete.length >= 3) || average === undefined) return undefined;
     const avg = NumberDisplay.whole(app.display, average);
     const gap = NutritionHistory.averageGap(history);
     const target = history.calorieTarget;
     if (gap === undefined || target === undefined) {
-      return `You logged ${avg} kcal a day on ${logged.length} days.`;
+      return `You logged ${avg} kcal a day on ${complete.length} complete days.`;
     }
     if (Math.abs(gap) <= Math.trunc(target / 10)) {
       return `You logged ${avg} kcal a day, on your target: the target itself needs to move.`;

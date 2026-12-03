@@ -1441,7 +1441,8 @@ export function ProgressHomeView({ onAccount = () => {} }: { onAccount?: () => v
 }
 
 // `NutritionHistory`'s computed properties, read the way the goal insights use them.
-const NutritionHistoryLogged = (h: NutritionHistory) => NutritionHistory.logged(h).length;
+/** The days that count: partly logged ones are left out of every average. */
+const NutritionHistoryLogged = (h: NutritionHistory) => NutritionHistory.complete(h).length;
 const NutritionHistoryAverage = (h: NutritionHistory) => NutritionHistory.averageCalories(h);
 const NutritionHistoryProteinHit = (h: NutritionHistory) => NutritionHistory.daysProteinHit(h);
 

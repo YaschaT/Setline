@@ -589,10 +589,10 @@ struct ProgressHomeView: View {
     private func goalInsights(_ goal: WeightGoal) -> some View {
         let history = app.nutritionHistory()
         let food: String? = {
-            guard history.logged.count >= 3, let average = history.averageCalories else { return nil }
+            guard history.complete.count >= 3, let average = history.averageCalories else { return nil }
             var line = "Avg \(app.display.whole(Decimal(average))) kcal"
             if let target = history.calorieTarget { line += " of \(app.display.whole(Decimal(target)))" }
-            if history.calorieTarget != nil { line += " · protein hit \(history.daysProteinHit) of \(history.logged.count) days" }
+            if history.calorieTarget != nil { line += " · protein hit \(history.daysProteinHit) of \(history.complete.count) days" }
             return line
         }()
         let lift = mainGainer(in: allLifts)

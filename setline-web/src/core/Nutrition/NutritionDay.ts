@@ -263,6 +263,25 @@ export const Meal = {
     if (hour < 16) return Meal.lunch;
     return Meal.avondeten;
   },
+
+  /** How long after a meal something eaten is taken as a snack: 90 minutes. */
+  snackGap: 90 * 60 * 1000,
+
+  /**
+   * The meal something logged now most likely belongs to: the hour's meal,
+   * unless that meal was eaten a while ago already — then whatever comes now
+   * is a snack. "Log food" opens here, one tap from the others.
+   */
+  suggested(a: { at: Date; entries: readonly NutritionEntry[] }): Meal {
+    const meal = Meal.likely({ at: a.at });
+    const key = Schedule.dateKey(a.at);
+    const times = a.entries
+      .filter((e) => e.date === key && e.meal === meal && e.loggedAt !== undefined)
+      .map((e) => (e.loggedAt as Date).getTime());
+    if (times.length === 0) return meal;
+    const last = Math.max(...times);
+    return a.at.getTime() - last >= Meal.snackGap ? Meal.snack : meal;
+  },
 };
 
 /**

@@ -1,12 +1,12 @@
-// NutritionHomeView.swift — Redesign 1c · Voeding.
+// NutritionHomeView.swift — Redesign 1c · Voeding, refined.
 //
-// A strip of days on top — every day opens and can be added to. Under it the
-// day against its goal ("1,240 / 3,100 kcal", the bar, what is left), its
-// macros, and the one action. Then the day's four meals, open, each with its
-// own ⊕ and its items under it: tapping a row opens the item to change any of
-// it; a swipe offers to take it off the day. No meal closes.
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { SL, slFont, slNumerals } from "../../design/tokens";
+// Status first: the day against its goal ("1,240 / 3,100 kcal", what is left,
+// the bar), the three macros in three columns, and the one way to log. Then
+// the day's four meals, the quick adds, the last seven days against the goal,
+// and last the coaching. Tapping a row opens the item to change any of it; a
+// swipe offers to take it off the day; holding it moves it to another meal.
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { SL, slFont, slListCard, slNumerals } from "../../design/tokens";
 import {
   ConfirmationDialog, HStack, Pressable, ScrollView, Sheet, Spacer, Text, VStack, useAppStorage, useScenePhase,
 } from "../../design/swiftui";
@@ -15,11 +15,10 @@ import { SLPrimaryButton, SLMotion, colorOpacity, spring } from "../../design/Se
 import { useReduceMotion } from "../../design/support";
 import { slFixed, slLineHeight } from "../../design/SLDynamicType";
 import { SLSound } from "../../design/SLSound";
-import { SLFoodPhoto } from "../../design/components/SLFoodPhoto";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLHairline, slBody, slLead, slMeta } from "../../design/components/SLText";
 import {
-  SLAdaptiveRow, SLBar, SLDateText, SLHeaderButton, SLOverline, SLSectionHead, SLTabHeader, SLTabHeaderPinned, slUnbroken,
+  SLAdaptiveRow, SLBar, SLDateText, SLHeaderButton, SLSectionHead, SLTabHeader, SLTabHeaderPinned, slUnbroken,
 } from "../../design/components/SLPieces";
 import { SLPress } from "../../design/components/SLPress";
 import { SLUndoToast } from "../../design/components/SLUndoToast";
@@ -30,10 +29,10 @@ import { FoodIdea, FoodIdeas } from "../../core/Nutrition/FoodIdeas";
 import { FavoriteFood } from "../../core/Nutrition/FoodLookup";
 import { FoodMemory } from "../../core/Nutrition/FoodMemory";
 import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
-import { NutritionHistory, NutritionHistory_Day } from "../../core/Nutrition/NutritionHistory";
+import { NutritionHistory, NutritionHistory_Day, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
 import { GoalCheck, MealWindow } from "../../core/Progress/WeightGoal";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
-import { formatEnUS, startOfDay } from "../../core/Support/calendar";
+import { formatEnUS } from "../../core/Support/calendar";
 import { deepEqual, rounded, uuid } from "../../core/Support/swift";
 import { GoalCheckCard, GoalPreference, NutritionReminders } from "../Progress/GoalViews";
 import { TargetsSheet } from "../Account/TargetsSheet";
@@ -68,23 +67,47 @@ interface Toast {
   undo?: () => void;
 }
 
-/** A day's kcal as the strip says it: the number, its colour, in words, and the gauge under it. */
-interface DayKcal {
-  text: string;
-  ink: string;
-  spoken: string;
-  /** How full the gauge under the number is, 0…1. */
-  fill?: number;
-  /** Its colour; undefined leaves the gauge out. */
-  gauge?: string;
-}
-
 /**
  * Where the day on screen stands against its kcal goal. Within 100 kcal of it,
- * either way, is on it — the strip and the week count read it the same way.
- * Today is still being eaten, so it is never short.
+ * either way, is on it — the week card reads it the same way. A gap only turns
+ * amber once it is also more than a tenth of the goal: a normal day's swing is
+ * not a warning. Today is still being eaten, so it is never short.
  */
-type KcalFit = "noGoal" | "open" | "reached" | "over" | "short";
+type DayFit =
+  | { kind: "noGoal" }
+  | { kind: "open" }
+  | { kind: "reached" }
+  | { kind: "partial" }
+  | { kind: "over"; meaningful: boolean }
+  | { kind: "short"; meaningful: boolean };
+
+/** Where a macro stands, in words and colour. */
+interface MacroStatus {
+  text?: string;
+  ink: string;
+  bar: string;
+  met: boolean;
+}
+
+/** One food a tap logs, with what it is and what it brings. */
+interface QuickAdd {
+  id: string;
+  name: string;
+  portion?: string;
+  calories: number;
+  protein: number;
+  isFavorite: boolean;
+  /** The entry for this moment, on the day on screen, at this meal. */
+  entry: (moment: Date, meal: Meal) => NutritionEntry;
+}
+
+/** One day of the week card; `key` undefined is today. */
+interface WeekDay {
+  key: string | undefined;
+  date: Date;
+  summary: NutritionDay;
+  fit: NutritionHistory_KcalFit;
+}
 
 const swipeReveal = 112;
 /** 48 in the design; it has to grow with the text or "12:45" is cut. */
@@ -97,8 +120,12 @@ function clock(date: Date): string {
 
 const foodID = (moment: Date) => `food-${Math.trunc(moment.getTime())}`;
 
-/** How far back the strip reaches: five weeks. */
+/** How far back the week card pages: five weeks. */
 const daysBack = 35;
+/** Pages of seven days back, as far as the history reaches. */
+const weekPages = 5;
+const chartHeight = 64;
+const chartLabel = 14;
 
 /**
  * Redesign 1c · Voeding. Amber appears once, and only when the account's own
@@ -143,13 +170,14 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   const [remindersDenied, setRemindersDenied] = useState(false);
   /** A held row's menu (`.contextMenu`). */
   const [menuEntry, setMenuEntry] = useState<NutritionEntry | undefined>(undefined);
+  /** Which seven days the week card shows: 0 is the last seven, 1 the seven before, … */
+  const [weekPage, setWeekPage] = useState(0);
+  /** The page's scroller, so a day picked in the week opens at the top. */
+  const scrollRef = useRef<HTMLDivElement>(null);
 
   const day: NutritionDay = app.nutrition({ on: now });
   const sections = NutritionDay.sections(day);
-  /** What the hour suggests. The sheet opens there, one tap from any other meal. */
-  const likely: Meal = Meal.likely({ at: now });
-
-  /** Five weeks back, for the strip. */
+  /** Five weeks back, for the week card. */
   const history: NutritionHistory = app.nutritionHistory({ days: daysBack, before: now });
   const isToday = diaryDay === undefined;
   /** The picked earlier day, when one is picked. */
@@ -215,20 +243,23 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     const entry = stamped(given);
     void app.log({ food: entry });
     SLSound.play("pop");
+    navigator.vibrate?.(10);
     show(`${entry.name} added to ${mealName(entry).toLowerCase()}`, () => {
       void app.removeFood({ id: entry.id });
     });
   };
 
-  /** A meal scan's items, in one go, with one undo for all of them. */
-  const addAll = (given: NutritionEntry[]) => {
+  /** A meal scan's items, or yesterday's meal, in one go, with one undo for all of them. */
+  const addAll = (given: NutritionEntry[], meal?: string) => {
     const entries = given.map(stamped);
     if (entries.length === 0) return;
     void (async () => {
       for (const entry of entries) await app.log({ food: entry });
     })();
     SLSound.play("pop");
-    show(entries.length === 1 ? `${entries[0].name} added` : `${entries.length} items added`, () => {
+    navigator.vibrate?.(10);
+    const place = meal === undefined ? "" : ` to ${meal.toLowerCase()}`;
+    show(entries.length === 1 ? `${entries[0].name} added${place}` : `${entries.length} foods added${place}`, () => {
       void (async () => {
         for (const entry of entries) await app.removeFood({ id: entry.id });
       })();
@@ -240,6 +271,15 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     void app.log({ food: changed });
     show(`${changed.name} updated`, () => {
       void app.log({ food: previous });
+    });
+  };
+
+  /** The same item under another meal: nothing is deleted or typed again. */
+  const move = (entry: NutritionEntry, meal: Meal) => {
+    const moved: NutritionEntry = { ...entry, meal };
+    void app.log({ food: moved });
+    show(`${entry.name} moved to ${MealSection.title({ of: meal }).toLowerCase()}`, () => {
+      void app.log({ food: entry });
     });
   };
 
@@ -260,13 +300,17 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     return Math.max(0, shown.calories - target);
   })();
 
-  const kcalFit: KcalFit = (() => {
+  const dayFit: DayFit = (() => {
     const target = shown.targets?.calories;
-    if (!NutritionDay.hasTarget(shown) || target === undefined) return "noGoal";
-    const gap = shown.calories - target;
-    if (gap > NutritionHistory.calorieBand) return "over";
-    if (gap >= -NutritionHistory.calorieBand) return "reached";
-    return isToday ? "open" : "short";
+    if (!NutritionDay.hasTarget(shown) || target === undefined) return { kind: "noGoal" };
+    if (!isToday && shownPast !== undefined && NutritionHistory_Day.isPartial(shownPast)) return { kind: "partial" };
+    const fit = NutritionHistory.fit({ calories: shown.calories, target, judgesCompleteness: false });
+    switch (fit.kind) {
+      case "over": return { kind: "over", meaningful: fit.meaningful };
+      case "short": return isToday ? { kind: "open" } : { kind: "short", meaningful: fit.meaningful };
+      case "onGoal": return { kind: "reached" };
+      default: return { kind: "noGoal" };
+    }
   })();
 
   // MARK: - The day
@@ -304,25 +348,38 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
    * passed with nothing logged says so here, with the way to log it; and
    * while reminders are off, the app offers them once.
    */
+  const logPill = (text: string, onPress: () => void, label?: string) => (
+    <SLPress scale={0.94} aria-label={label} onPress={onPress} style={{ flexShrink: 0 }}>
+      <span
+        style={{
+          ...slFont(SL.TypeSize.body, SL.Weight.semibold),
+          color: SL.Signal.onAction,
+          display: "flex",
+          alignItems: "center",
+          paddingLeft: SL.Space.s4,
+          paddingRight: SL.Space.s4,
+          minHeight: 36,
+          borderRadius: SL.Radius.pill,
+          background: SL.Signal.action,
+        }}
+      >
+        {text}
+      </span>
+    </SLPress>
+  );
+
   const mealNudge = (() => {
     if (!isToday) return null;
     const missing = MealWindow.missing({ entries: app.nutritionEntries, now });
+    // Information, not a warning: plain ink, no circle, the one action in lime.
+    const card = { alignSelf: "stretch" as const, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3, paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) };
     if (missing) {
       return (
-        <HStack
-          spacing={SL.Space.s3}
-          style={{
-            alignSelf: "stretch",
-            padding: SL.Space.s3,
-            background: SL.Surface.raised,
-            borderRadius: SL.Radius.lg,
-            boxShadow: `inset 0 0 0 1px ${colorOpacity(SL.Signal.attention, 0.35)}`,
-          }}
-        >
-          <div style={{ width: 36, height: 36, flexShrink: 0, borderRadius: "50%", background: colorOpacity(SL.Signal.attention, 0.14), display: "grid", placeItems: "center" }}>
-            <SFSymbol name="bell.badge.fill" size={16} weight={600} color={SL.Signal.attention} />
-          </div>
-          <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto" }}>
+        <HStack spacing={SL.Space.s3} style={card}>
+          <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center" }}>
+            <SFSymbol name="bell.badge.fill" size={16} weight={600} color={SL.Ink.secondary} />
+          </span>
+          <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
             <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
               {`${missing.label} isn't logged yet`}
             </Text>
@@ -331,41 +388,20 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
             </Text>
           </VStack>
           <Spacer minLength={SL.Space.s2} />
-          <SLPress
-            scale={0.94}
-            aria-label={`Log ${missing.label.toLowerCase()}`}
-            onPress={() => {
-              setNow(new Date());
-              setSheet({ kind: "add", value: missing.meal });
-            }}
-            style={{ flexShrink: 0 }}
-          >
-            <span
-              style={{
-                ...slFont(SL.TypeSize.body, SL.Weight.semibold),
-                color: SL.Signal.onAction,
-                display: "flex",
-                alignItems: "center",
-                paddingLeft: SL.Space.s4,
-                paddingRight: SL.Space.s4,
-                minHeight: 36,
-                borderRadius: SL.Radius.pill,
-                background: SL.Signal.action,
-              }}
-            >
-              Log
-            </span>
-          </SLPress>
+          {logPill("Log", () => {
+            setNow(new Date());
+            setSheet({ kind: "add", value: missing.meal });
+          }, `Log ${missing.label.toLowerCase()}`)}
         </HStack>
       );
     }
     if (!mealReminders && !remindersOffered) {
       return (
-        <HStack alignment="top" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s3, background: SL.Surface.raised, borderRadius: SL.Radius.lg }}>
-          <div style={{ width: 36, height: 36, flexShrink: 0, borderRadius: "50%", background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-            <SFSymbol name="bell.fill" size={15} weight={600} color={SL.Signal.action} />
-          </div>
-          <VStack alignment="leading" spacing={SL.Space.s2} style={{ flex: "0 1 auto" }}>
+        <HStack alignment="top" spacing={SL.Space.s3} style={card}>
+          <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center", paddingTop: 2 }}>
+            <SFSymbol name="bell.fill" size={15} weight={600} color={SL.Ink.secondary} />
+          </span>
+          <VStack alignment="leading" spacing={SL.Space.s2} style={{ flex: "0 1 auto", minWidth: 0 }}>
             <VStack alignment="leading" spacing={1}>
               <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
                 Get a nudge when a meal isn't logged
@@ -377,36 +413,17 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
               </Text>
             </VStack>
             <HStack spacing={SL.Space.s2}>
-              <SLPress
-                scale={0.94}
-                onPress={() => {
-                  void (async () => {
-                    if (await NutritionReminders.requestPermission()) {
-                      setMealReminders(true);
-                      setRemindersOffered(true);
-                      await NutritionReminders.update(app);
-                    } else {
-                      setRemindersDenied(true);
-                    }
-                  })();
-                }}
-              >
-                <span
-                  style={{
-                    ...slFont(SL.TypeSize.body, SL.Weight.semibold),
-                    color: SL.Signal.onAction,
-                    display: "flex",
-                    alignItems: "center",
-                    paddingLeft: SL.Space.s4,
-                    paddingRight: SL.Space.s4,
-                    minHeight: 36,
-                    borderRadius: SL.Radius.pill,
-                    background: SL.Signal.action,
-                  }}
-                >
-                  {remindersDenied ? "Try again" : "Turn on"}
-                </span>
-              </SLPress>
+              {logPill(remindersDenied ? "Try again" : "Turn on", () => {
+                void (async () => {
+                  if (await NutritionReminders.requestPermission()) {
+                    setMealReminders(true);
+                    setRemindersOffered(true);
+                    await NutritionReminders.update(app);
+                  } else {
+                    setRemindersDenied(true);
+                  }
+                })();
+              })}
               <Pressable
                 onPress={() => setRemindersOffered(true)}
                 style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: 36, background: "transparent" }}
@@ -432,104 +449,68 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
 
   // MARK: - The hero card
 
-  /** Protein against its target, as a ring where Training keeps Tally. Full, it turns into a check. */
-  const ringRef = useRef<HTMLDivElement>(null);
+  /** A phone that can buzz says so when food lands; iPhones ignore it. */
   useEffect(() => {
-    if (proteinPops === 0 || !ringRef.current?.animate) return;
-    ringRef.current.animate(
-      [{ transform: "scale(1)" }, { transform: "scale(1.18)", offset: 0.31 }, { transform: "scale(1)" }],
-      { duration: 580, easing: "cubic-bezier(.3,1.4,.5,1)" },
-    );
+    if (proteinPops > 0) navigator.vibrate?.([12, 60, 12]);
   }, [proteinPops]);
-
-  const proteinRing = (() => {
-    const fraction = Math.min(1, proteinEaten / Math.max(proteinTarget, 1));
-    const percent = rounded(fraction * 100);
-    const r = 30;
-    const length = 2 * Math.PI * r;
-    return (
-      <div
-        ref={ringRef}
-        role="img"
-        aria-label={proteinMet ? "Protein goal hit" : `${percent} percent of your protein`}
-        style={{ position: "relative", width: 60, height: 60, flexShrink: 0, display: "grid", placeItems: "center" }}
-      >
-        <svg aria-hidden width={60} height={60} viewBox="0 0 60 60" style={{ position: "absolute", inset: 0, overflow: "visible" }}>
-          <circle cx={30} cy={30} r={r} fill="none" stroke={colorOpacity(SL.Signal.action, 0.14)} strokeWidth={6} />
-          <circle
-            cx={30}
-            cy={30}
-            r={r}
-            fill="none"
-            stroke={SL.Signal.action}
-            strokeWidth={6}
-            strokeLinecap="round"
-            strokeDasharray={`${length * fraction} ${length}`}
-            transform="rotate(-90 30 30)"
-            style={{ transition: reduceMotion ? "none" : `stroke-dasharray ${spring(0.8, 0.8)} 0.2s` }}
-            opacity={fraction > 0 ? 1 : 0}
-          />
-        </svg>
-        {proteinMet ? (
-          <SLGlyph name="check" size={20} fixed color={SL.Signal.action} style={{ position: "relative" }} />
-        ) : (
-          <VStack spacing={0} style={{ position: "relative" }}>
-            <span style={{ ...slFixed(14, SL.Weight.bold), ...slNumerals, color: SL.Ink.primary, lineHeight: 1.2 }}>{`${percent}%`}</span>
-            <span style={{ ...slFixed(9, SL.Weight.medium), color: SL.Ink.secondary, lineHeight: 1.2 }}>protein</span>
-          </VStack>
-        )}
-      </div>
-    );
-  })();
 
   /** "1,860 kcal left" today; on a day that ended, how it ended: on the goal, over it or short of it. */
   const leftLine = (() => {
     const remaining = NutritionDay.remaining(shown);
-    switch (kcalFit) {
+    const left = whole(remaining);
+    switch (dayFit.kind) {
       case "noGoal": return "Set a daily goal";
       case "over": return `${whole(over)} kcal over`;
-      case "short": return `${whole(remaining)} kcal short`;
-      case "open": return `${whole(remaining)} kcal left`;
+      case "short":
+      case "partial": return `${left} kcal short`;
+      case "open": return `${left} kcal left`;
       case "reached":
-        // Within 100 of the goal; the big number above says by how much.
-        return isToday && remaining > 0 ? `${whole(remaining)} kcal left` : "Goal reached";
+        // Within 100 of the goal; the number beside it says by how much.
+        return isToday && remaining > 0 ? `${left} kcal left` : "Goal reached";
     }
   })();
 
-  /** Lime while the goal is in reach or reached, amber over it, plain when a day ended short of it. */
-  const leftInk = kcalFit === "over" ? SL.Signal.attention : kcalFit === "short" || kcalFit === "noGoal" ? SL.Ink.secondary : SL.Signal.action;
+  const showsReachedCheck = dayFit.kind === "reached" && !(isToday && NutritionDay.remaining(shown) > 0);
 
-  const proteinLine = (() => {
-    if (proteinTarget <= 0) return undefined;
-    if (proteinMet) return "Protein goal hit";
-    const left = whole(Math.max(0, proteinTarget - proteinEaten));
-    return isToday ? `${left} g protein to go` : `${left} g protein short`;
-  })();
+  /** Amber only for a gap worth acting on; plain for a normal swing. */
+  const gapInk = (meaningful: boolean) => (meaningful ? SL.Signal.attention : SL.Ink.secondary);
+
+  /** Lime while the goal is in reach or reached; amber only for a gap worth acting on; plain for a normal swing or a partly logged day. */
+  const leftInk = dayFit.kind === "open" || dayFit.kind === "reached"
+    ? SL.Signal.action
+    : dayFit.kind === "over" || dayFit.kind === "short" ? gapInk(dayFit.meaningful) : SL.Ink.secondary;
+
+  const barInk = dayFit.kind === "over" || dayFit.kind === "short"
+    ? gapInk(dayFit.meaningful)
+    : dayFit.kind === "partial" ? SL.Ink.secondary : SL.Signal.action;
 
   /**
-   * Today: the meal the clock suggests. Another day: its first empty meal,
-   * since that is most likely what was forgotten.
+   * Today: the meal the clock suggests — or a snack, once that meal was eaten
+   * a while ago. Another day: its first empty meal, since that is most likely
+   * what was forgotten. Log food, the quick adds and "See all" all go here;
+   * the sheet is one tap from any other meal.
    */
-  const heroMeal: Meal = isToday
-    ? likely === Meal.preWorkout
-      ? Meal.snack
-      : likely
-    : (NutritionDay.sections(shown).find((s) => MealSection.isEmpty(s))?.meal ?? Meal.snack);
-
-  const heroAction = (() => {
-    if (!isToday) return `Add to ${formatEnUS(selectedDate, "EEEE")}`;
-    // "Log lunch" until lunch has something in it; then what the tap does is add to it.
-    const section = sections.find((s) => s.meal === heroMeal);
-    return section !== undefined && !MealSection.isEmpty(section) ? `Add to ${Meal.spoken(heroMeal)}` : `Log ${Meal.spoken(heroMeal)}`;
+  const heroMeal: Meal = (() => {
+    if (isToday) {
+      const suggested = Meal.suggested({ at: now, entries: app.nutritionEntries });
+      return suggested === Meal.preWorkout ? Meal.snack : suggested;
+    }
+    return NutritionDay.sections(shown).find((s) => MealSection.isEmpty(s))?.meal ?? Meal.snack;
   })();
+
+  const heroAction = isToday ? "Log food" : `Log food for ${formatEnUS(selectedDate, "EEEE")}`;
 
   /** Which day the card is about, and the way back to today from another. */
   const heroEyebrow = (
     <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", minHeight: 32 }}>
       <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} tracking={SL.TypeSize.micro * 0.08} color={SL.Ink.secondary} lineLimit={1}>
-        {isToday ? "TODAY" : formatEnUS(selectedDate, "EEEE d MMM").toUpperCase()}
+        {isToday ? "TODAY" : formatEnUS(selectedDate, "EEE d MMM").toUpperCase()}
       </Text>
-      {shownPast !== undefined && NutritionHistory_Day.onTarget(shownPast) && flagChip("On target", SL.Signal.recovery)}
+      {shownPast !== undefined && NutritionHistory_Day.onTarget(shownPast)
+        ? flagChip("On target", SL.Signal.action)
+        : shownPast !== undefined && NutritionHistory_Day.isPartial(shownPast)
+          ? flagChip("Partly logged", SL.Ink.secondary)
+          : null}
       <Spacer minLength={0} />
       {!isToday && (
         <Pressable
@@ -537,12 +518,13 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           style={{
             ...slFont(SL.TypeSize.meta, SL.Weight.semibold),
             color: SL.Signal.action,
-            minHeight: 32,
+            minHeight: SL.Space.hitMin,
             display: "inline-flex",
             alignItems: "center",
             gap: 2,
             background: "transparent",
             flexShrink: 0,
+            whiteSpace: "nowrap",
           }}
         >
           Back to today
@@ -552,157 +534,133 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     </HStack>
   );
 
-  /** The macros as Training's stat row: a number over a word, a thin bar under each against its target, hairlines between. */
-  const macroRow = (
-    <HStack alignment="top" spacing={0} style={{ alignSelf: "stretch" }}>
-      {Macro.allCases.map((macro, index) => {
-        const total = NutritionDay.total(shown, { of: macro });
-        const target = NutritionDay.target(shown, { for: macro });
-        const isOver = target > 0 && total > target;
-        return (
-          <HStack
-            key={macro}
-            spacing={0}
-            role="group"
-            aria-label={
-              target > 0
-                ? `${Macro.label(macro)}, ${whole(total)} of ${whole(target)} grams`
-                : `${Macro.label(macro)}, ${whole(total)} grams`
-            }
-            style={{ flex: "1 1 0", minWidth: 0 }}
-          >
-            {index > 0 && <div aria-hidden style={{ width: SL.Metric.border, height: 46, background: SL.Surface.hairline, marginRight: SL.Space.s4, flexShrink: 0 }} />}
-            <VStack alignment="leading" spacing={4} style={{ flex: "1 1 0", minWidth: 0 }}>
-              <HStack alignment="firstTextBaseline" spacing={1} style={{ ...slNumerals, whiteSpace: "nowrap", maxWidth: "100%" }}>
-                <Text size={SL.TypeSize.title} weight={SL.Weight.semibold} color={isOver ? SL.Signal.attention : SL.Ink.primary} numerals lineLimit={1} minimumScaleFactor={0.75}>
-                  {whole(total)}
-                </Text>
-                <Text {...slMeta()} color={SL.Ink.secondary} numerals lineLimit={1} minimumScaleFactor={0.75} style={{ whiteSpace: "pre" }}>
-                  {target > 0 ? `/${whole(target)} g` : " g"}
-                </Text>
-              </HStack>
-              <Text {...slMeta()} color={SL.Ink.secondary}>
-                {Macro.label(macro).toLowerCase()}
-              </Text>
-              {target > 0 && (
-                <SLBar
-                  fraction={NutritionDay.fraction(shown, { of: macro })}
-                  height={4}
-                  fill={isOver ? SL.Signal.attention : colorOpacity(SL.Signal.action, [1, 0.6, 0.4][Math.min(index, 2)])}
-                  style={{ marginRight: SL.Space.s3 }}
-                />
-              )}
-            </VStack>
+  // MARK: - Macros
+
+  /**
+   * Where a macro stands: a few grams past a target is a normal day and stays
+   * plain; only more than a tenth over turns amber. More protein than the
+   * target is never a problem.
+   */
+  const macroStatus = (macro: Macro, total: number, target: number): MacroStatus => {
+    if (!(target > 0)) return { ink: SL.Ink.secondary, bar: SL.Signal.action, met: false };
+    const gap = rounded(total) - rounded(target);
+    if (gap === 0 || (macro === Macro.protein && gap > 0)) {
+      return { text: "Goal hit", ink: SL.Signal.action, bar: SL.Signal.action, met: true };
+    }
+    if (gap > 0) {
+      const meaningful = total > target * (1 + NutritionHistory.meaningfulShare) && gap >= 5;
+      return {
+        text: `${whole(gap)} g over`,
+        ink: meaningful ? SL.Signal.attention : SL.Ink.secondary,
+        bar: meaningful ? SL.Signal.attention : SL.Signal.action,
+        met: false,
+      };
+    }
+    const left = whole(-gap);
+    return { text: isToday ? `${left} g left` : `${left} g short`, ink: SL.Ink.secondary, bar: SL.Signal.action, met: false };
+  };
+
+  /** One macro: the name, eaten over target, a thin bar, and what is left. */
+  const macroColumn = (macro: Macro) => {
+    const total = NutritionDay.total(shown, { of: macro });
+    const target = NutritionDay.target(shown, { for: macro });
+    const status = macroStatus(macro, total, target);
+    return (
+      <VStack
+        key={macro}
+        alignment="leading"
+        spacing={4}
+        role="group"
+        aria-label={
+          target > 0
+            ? `${Macro.label(macro)}, ${whole(total)} of ${whole(target)} grams. ${status.text ?? ""}`
+            : `${Macro.label(macro)}, ${whole(total)} grams`
+        }
+        style={{ flex: "1 1 0", minWidth: 0 }}
+      >
+        <Text {...slMeta()} color={SL.Ink.secondary} lineLimit={1}>
+          {Macro.label(macro)}
+        </Text>
+        <HStack alignment="firstTextBaseline" spacing={2} style={{ ...slNumerals, whiteSpace: "nowrap", maxWidth: "100%" }}>
+          <Text size={SL.TypeSize.title} weight={SL.Weight.semibold} color={SL.Ink.primary} numerals lineLimit={1} minimumScaleFactor={0.7}>
+            {whole(total)}
+          </Text>
+          <Text {...slMeta()} color={SL.Ink.secondary} numerals lineLimit={1} minimumScaleFactor={0.7} style={{ whiteSpace: "pre" }}>
+            {target > 0 ? `/${whole(target)} g` : "g"}
+          </Text>
+        </HStack>
+        {target > 0 && <SLBar fraction={Math.min(1, total / target)} height={4} fill={status.bar} style={{ marginTop: 2, alignSelf: "stretch" }} />}
+        {status.text !== undefined && (
+          <HStack spacing={3} style={{ color: status.ink, maxWidth: "100%" }}>
+            {status.met && <SLGlyph name="check" size={10} fixed />}
+            <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} numerals color={status.ink} lineLimit={1} minimumScaleFactor={0.8}>
+              {status.text}
+            </Text>
           </HStack>
-        );
-      })}
+        )}
+      </VStack>
+    );
+  };
+
+  /** Protein, carbs and fat as three equal columns. Protein lives here, once. */
+  const macroRow = (
+    <HStack alignment="top" spacing={SL.Space.s4} style={{ alignSelf: "stretch" }}>
+      {Macro.allCases.map(macroColumn)}
     </HStack>
   );
 
   /**
    * The day against its goal, as people read a fuel gauge: what was eaten
-   * over the goal ("1,240 / 3,100 kcal"), the bar between them, and what is
-   * left under it. Protein is the goal the day is won by — the ring beside
-   * the number fills toward it, and meeting it lights the card.
+   * over the goal ("1,240 / 3,100 kcal") with what is left beside it — under
+   * it when there is no room — the bar, the three macros, and the one way to
+   * log.
    */
   const hero = (() => {
     const target = shown.targets?.calories ?? 0;
     const eaten = shown.calories;
-    const isOver = kcalFit === "over";
     const hasTarget = NutritionDay.hasTarget(shown);
     return (
-      <VStack
-        alignment="leading"
-        spacing={0}
-        style={{
-          alignSelf: "stretch",
-          padding: SL.Space.s5,
-          borderRadius: 28,
-          overflow: "hidden",
-          background: `radial-gradient(circle ${proteinMet ? 380 : 280}px at 100% 0%, ${colorOpacity(SL.Signal.action, proteinMet ? 0.24 : 0.1)}, rgba(0,0,0,0)), ${SL.Surface.raised}`,
-          boxShadow: [
-            `inset 0 0 0 ${SL.Metric.border}px ${proteinMet ? colorOpacity(SL.Signal.action, 0.45) : colorOpacity(SL.Surface.hairlineStrong, 0.6)}`,
-            proteinMet ? `0 0 24px ${colorOpacity(SL.Signal.action, 0.14)}` : "0 0 24px rgba(0,0,0,0)",
-          ].join(", "),
-          transition: reduceMotion ? "none" : "box-shadow 0.4s ease-in-out, background 0.4s ease-in-out",
-        }}
-      >
+      <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch", padding: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) }}>
         {heroEyebrow}
 
-        <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch", paddingTop: SL.Space.s1 }}>
-          <Pressable
-            onPress={() => setSheet({ kind: "targets" })}
-            aria-label={`${hasTarget ? `${whole(eaten)} of ${kcal(target)} eaten` : `${kcal(eaten)} eaten`}. ${leftLine}. Opens your daily targets`}
-            style={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "baseline", gap: 6, background: "transparent", textAlign: "left" }}
-          >
-            <Text
-              size={52}
-              weight={SL.Weight.bold}
-              tracking={-1.5}
-              numerals
-              color={isOver ? SL.Signal.attention : SL.Ink.primary}
-              lineLimit={1}
-              minimumScaleFactor={0.6}
-              style={{ flexShrink: 1, lineHeight: 1.15 }}
-            >
+        <Pressable
+          onPress={() => setSheet({ kind: "targets" })}
+          aria-label={`${hasTarget ? `${whole(eaten)} of ${kcal(target)} eaten` : `${kcal(eaten)} eaten`}. ${leftLine}. Opens your daily targets`}
+          style={{
+            alignSelf: "stretch",
+            display: "flex",
+            flexWrap: "wrap",
+            alignItems: "baseline",
+            justifyContent: "space-between",
+            columnGap: SL.Space.s3,
+            rowGap: SL.Space.s1,
+            background: "transparent",
+            textAlign: "left",
+          }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "baseline", gap: 6, minWidth: 0, maxWidth: "100%" }}>
+            <Text size={44} weight={SL.Weight.bold} tracking={-1.2} numerals color={SL.Ink.primary} lineLimit={1} minimumScaleFactor={0.6} style={{ flexShrink: 1, lineHeight: 1.15 }}>
               {whole(eaten)}
             </Text>
-            <Text {...slLead(SL.Weight.medium)} numerals color={SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.7} style={{ flexShrink: 1 }}>
+            <Text {...slLead(SL.Weight.medium)} numerals color={SL.Ink.secondary} lineLimit={1} style={{ flexShrink: 0 }}>
               {hasTarget ? `/ ${whole(target)} kcal` : "kcal eaten"}
             </Text>
-            <Spacer minLength={0} />
-          </Pressable>
-          {proteinTarget > 0 && proteinRing}
-        </HStack>
+          </span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4, color: leftInk, whiteSpace: "nowrap", flexShrink: 0 }}>
+            {showsReachedCheck && <SLGlyph name="check" size={12} fixed />}
+            <span style={{ ...slFont(SL.TypeSize.body, SL.Weight.semibold), ...slNumerals }}>{leftLine}</span>
+          </span>
+        </Pressable>
 
-        {hasTarget && (
-          <SLBar
-            fraction={NutritionDay.consumed(shown)}
-            height={8}
-            fill={isOver ? SL.Signal.attention : kcalFit === "short" ? SL.Ink.secondary : SL.Signal.action}
-            style={{ marginTop: SL.Space.s3, alignSelf: "stretch" }}
-          />
-        )}
+        {hasTarget && <SLBar fraction={NutritionDay.consumed(shown)} height={8} fill={barInk} style={{ marginTop: SL.Space.s3, alignSelf: "stretch" }} />}
 
-        <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", marginTop: SL.Space.s2 }}>
-          <Text
-            {...slBody(SL.Weight.semibold)}
-            numerals
-            color={leftInk}
-            lineLimit={1}
-            minimumScaleFactor={0.8}
-          >
-            {leftLine}
-          </Text>
-          <Spacer minLength={SL.Space.s2} />
-          {proteinLine !== undefined && (
-            <HStack spacing={4} style={{ color: proteinMet ? SL.Signal.action : SL.Ink.secondary, flexShrink: 0 }}>
-              {proteinMet && <SLGlyph name="check" size={12} />}
-              <Text {...slMeta(SL.Weight.semibold)} numerals lineLimit={1} color={proteinMet ? SL.Signal.action : SL.Ink.secondary}>
-                {proteinLine}
-              </Text>
-            </HStack>
-          )}
-        </HStack>
-
-        <div
-          aria-hidden
-          style={{
-            height: SL.Metric.border,
-            background: proteinMet ? colorOpacity(SL.Signal.action, 0.18) : SL.Surface.hairline,
-            marginLeft: -SL.Space.s5,
-            marginRight: -SL.Space.s5,
-            marginTop: SL.Space.s5,
-            marginBottom: SL.Space.s5,
-            alignSelf: "stretch",
-          }}
-        />
+        <div aria-hidden style={{ height: SL.Metric.border, background: SL.Surface.hairline, marginTop: SL.Space.s4, marginBottom: SL.Space.s4, alignSelf: "stretch" }} />
 
         {macroRow}
 
-        <div style={{ alignSelf: "stretch", display: "flex", flexDirection: "column", marginTop: SL.Space.s5 }}>
+        <div style={{ alignSelf: "stretch", display: "flex", flexDirection: "column", marginTop: SL.Space.s4 }}>
           <SLPrimaryButton
-            aria-label={`${heroAction}. Opens on ${Meal.spoken(heroMeal)}`}
+            aria-label={`${heroAction}. Opens on ${Meal.spoken(heroMeal)}; you can pick another meal there`}
             onPress={() => {
               // The clock is read again as the sheet opens: a screen left open
               // since breakfast must not log lunch as breakfast, or on
@@ -723,271 +681,392 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
 
   // MARK: - Quick adds
 
-  /** A quick add in one line: a small photo, the name and what it brings, and the add. */
-  const quickPill = (id: string, name: string, detail: string, art: ReactNode, entry: (moment: Date) => NutritionEntry) => {
-    const justAdded = addedIdea === id;
+  /**
+   * Four at most, so they fit without scrolling sideways: favorites first,
+   * then what is often eaten at this meal, then everyday ideas — high-protein
+   * ones while protein is what is missing. "See all" opens the full lists.
+   * The day on screen is left out of "often", so a tap never reshuffles the
+   * cards under the finger.
+   */
+  const quickAdds: QuickAdd[] = (() => {
+    const out: QuickAdd[] = [];
+    const names = new Set<string>();
+    const offer = (item: QuickAdd) => {
+      const name = item.name.toLowerCase();
+      if (out.length >= 4 || names.has(name)) return;
+      names.add(name);
+      out.push(item);
+    };
+    const on = (moment: Date) => (isToday ? moment : selectedDate);
+    for (const favorite of app.foodFavorites) {
+      offer({
+        id: `fav-${FavoriteFood.id(favorite)}`, name: favorite.name, portion: FavoriteFood.portion(favorite),
+        calories: favorite.calories, protein: favorite.protein, isFavorite: true,
+        entry: (moment, meal) => FavoriteFood.entry(favorite, { id: foodID(moment), on: on(moment), meal }),
+      });
+    }
+    for (const often of FoodMemory.often({ at: heroMeal, in: app.nutritionEntries, excluding: Schedule.dateKey(selectedDate), limit: 4 })) {
+      offer({
+        id: `often-${often.id}`, name: often.name, portion: NutritionEntry.portion(often),
+        calories: often.calories, protein: often.protein, isFavorite: false,
+        entry: (moment, meal) => FoodMemory.repeated(often, { on: on(moment), meal, id: foodID(moment), loggedAt: moment }),
+      });
+    }
+    for (const idea of FoodIdeas.ordered({ proteinLeft: Math.max(0, proteinTarget - proteinEaten) })) {
+      offer({
+        id: idea.id, name: idea.name, portion: idea.portion,
+        calories: FoodIdea.calories(idea), protein: FoodIdea.protein(idea), isFavorite: false,
+        entry: (moment, meal) => FoodIdea.entry(idea, { id: foodID(moment), date: on(moment), meal }),
+      });
+    }
+    return out;
+  })();
+
+  /** A quick add: the name in full, then portion · kcal and protein. The whole card is the button; once tapped it says where the food went. */
+  const quickCard = (item: QuickAdd) => {
+    const justAdded = addedIdea === item.id;
+    const meal = heroMeal;
+    const label = [item.isFavorite ? "Favorite" : undefined, item.name, item.portion, kcal(item.calories), `${whole(item.protein)} grams of protein`]
+      .filter((s): s is string => s !== undefined)
+      .join(", ");
     return (
       <SLPress
-        key={id}
-        aria-label={`${name}, ${detail}. Adds it to ${Meal.spoken(likely)}${isToday ? "" : " on this day"}`}
+        key={item.id}
+        aria-label={`${label}.${justAdded ? " Added." : ""} Adds it to ${Meal.spoken(meal)}${isToday ? "" : " on this day"}`}
         onPress={() => {
           const moment = new Date();
           setNow(moment);
-          add(entry(moment));
-          setAddedIdea(id);
+          add(item.entry(moment, meal));
+          setAddedIdea(item.id);
           setTimeout(() => {
-            if (addedRef.current === id) setAddedIdea(undefined);
-          }, 1400);
+            if (addedRef.current === item.id) setAddedIdea(undefined);
+          }, 1600);
         }}
-        style={{ textAlign: "left" }}
+        style={{ textAlign: "left", display: "flex", minWidth: 0 }}
       >
-        <HStack
-          spacing={SL.Space.s3}
+        <VStack
+          alignment="leading"
+          spacing={SL.Space.s2}
           style={{
-            width: 250,
-            height: 56,
-            paddingLeft: 10,
-            paddingRight: SL.Space.s2,
+            flex: "1 1 auto",
+            minWidth: 0,
+            minHeight: 96,
+            padding: SL.Space.s3,
             background: SL.Surface.raised,
             borderRadius: SL.Radius.lg,
             boxShadow: `inset 0 0 0 ${SL.Metric.border}px ${justAdded ? colorOpacity(SL.Signal.action, 0.5) : SL.Surface.hairline}`,
             transition: reduceMotion ? "none" : `box-shadow ${spring(0.3, 0.7)}`,
           }}
         >
-          {art}
-          <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
-            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={1} style={{ maxWidth: "100%" }}>
-              {name}
-            </Text>
-            <Text size={SL.TypeSize.micro} weight={SL.Weight.regular} numerals color={SL.Ink.secondary} lineLimit={1} style={{ maxWidth: "100%" }}>
-              {detail}
-            </Text>
-          </VStack>
-          <Spacer minLength={SL.Space.s1} />
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              flexShrink: 0,
-              borderRadius: "50%",
-              display: "grid",
-              placeItems: "center",
-              background: justAdded ? SL.Signal.action : SL.Surface.raised2,
-              transition: reduceMotion ? "none" : `background-color ${spring(0.3, 0.7)}`,
-            }}
-          >
-            <SLGlyph name={justAdded ? "check" : "plus"} size={12} fixed color={justAdded ? SL.Signal.onAction : SL.Signal.action} />
-          </div>
-        </HStack>
+          {/* The name gets the card's whole width; the add sits by the numbers. */}
+          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={2} style={{ maxWidth: "100%" }}>
+            {item.isFavorite && <SFSymbol name="star.fill" size={11} weight={600} color={SL.Signal.action} style={{ display: "inline-block", marginRight: 4, verticalAlign: "-1px" }} />}
+            {item.name}
+          </Text>
+          <Spacer minLength={0} />
+          <HStack alignment="bottom" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+            <VStack alignment="leading" spacing={1} style={{ flex: "1 1 auto", minWidth: 0 }}>
+              <Text {...slMeta()} numerals color={justAdded ? SL.Signal.action : SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.8} style={{ maxWidth: "100%" }}>
+                {justAdded ? `Added to ${Meal.spoken(meal)}` : [item.portion, kcal(item.calories)].filter((s): s is string => s !== undefined).join(" · ")}
+              </Text>
+              <Text {...slMeta()} numerals color={SL.Ink.tertiary} lineLimit={1} style={{ maxWidth: "100%" }}>
+                {`${whole(item.protein)} g protein`}
+              </Text>
+            </VStack>
+            <div
+              aria-hidden
+              style={{
+                width: 28,
+                height: 28,
+                flexShrink: 0,
+                borderRadius: "50%",
+                display: "grid",
+                placeItems: "center",
+                background: justAdded ? SL.Signal.action : SL.Signal.actionTint,
+                transition: reduceMotion ? "none" : `background-color ${spring(0.3, 0.7)}`,
+              }}
+            >
+              <SLGlyph name={justAdded ? "check" : "plus"} size={12} fixed color={justAdded ? SL.Signal.onAction : SL.Signal.action} />
+            </div>
+          </HStack>
+        </VStack>
       </SLPress>
     );
   };
 
-  /**
-   * Everyday foods with their photo, one tap to log at the meal the clock
-   * suggests. Protein-dense ones lead while protein is what is missing.
-   */
-  const ideasSection = (() => {
-    const proteinLeft = Math.max(0, proteinTarget - proteinEaten);
-    const ideas = FoodIdeas.ordered({ proteinLeft });
-    const favorites = app.foodFavorites;
-    return (
-      <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
-        <SLSectionHead title="Quick adds" meta={favorites.length > 0 ? "favorites first" : proteinLeft > 0 ? "high protein first" : undefined} />
-        {/* Two short rows rather than one row of tall cards: a quick add is one tap, and should look like one. */}
-        <ScrollView axis="horizontal" style={{ marginLeft: -SL.Space.gutterSession, marginRight: -SL.Space.gutterSession, alignSelf: "stretch" }}>
-          <div
-            style={{
-              display: "grid",
-              gridAutoFlow: "column",
-              gridTemplateRows: "56px 56px",
-              gridAutoColumns: 250,
-              columnGap: SL.Space.s2,
-              rowGap: SL.Space.s2,
-              paddingLeft: SL.Space.gutterSession,
-              paddingRight: SL.Space.gutterSession,
-              width: "max-content",
-            }}
-          >
-            {favorites.map((favorite) =>
-              quickPill(
-                `fav-${FavoriteFood.id(favorite)}`,
-                favorite.name,
-                `${whole(favorite.protein)} g protein · ${whole(favorite.calories)}`,
-                <div style={{ width: 36, height: 36, flexShrink: 0, borderRadius: "50%", background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-                  <SFSymbol name="star.fill" size={13} weight={600} color={SL.Signal.action} />
-                </div>,
-                (moment) => FavoriteFood.entry(favorite, { id: foodID(moment), on: isToday ? moment : selectedDate, meal: Meal.likely({ at: moment }) }),
-              ),
-            )}
-            {ideas.map((idea) =>
-              quickPill(
-                idea.id,
-                idea.name,
-                `${whole(FoodIdea.protein(idea))} g protein · ${whole(FoodIdea.calories(idea))}`,
-                <div style={{ position: "relative", width: 36, height: 36, flexShrink: 0, borderRadius: "50%", overflow: "hidden" }}>
-                  <SLFoodPhoto source={{ kind: "asset", value: idea.imageName }} cornerRadius={18} style={{ width: 36, height: 36, filter: "saturate(0.7)" }} />
-                  <div style={{ position: "absolute", inset: 0, borderRadius: "50%", boxShadow: `inset 0 0 0 1px ${SL.Surface.hairlineStrong}` }} />
-                </div>,
-                (moment) => FoodIdea.entry(idea, { id: foodID(moment), date: isToday ? moment : selectedDate, meal: Meal.likely({ at: moment }) }),
-              ),
-            )}
-          </div>
-        </ScrollView>
-      </VStack>
-    );
-  })();
+  /** The head says where a tap goes before it is made; the cards are two to a row, whole names, portion and kcal with their units. */
+  const ideasSection = (
+    <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+      <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
+        <Text as="h3" {...slLead()} color={SL.Ink.primary} style={{ flexShrink: 0 }}>
+          Quick adds
+        </Text>
+        <Text {...slMeta()} color={SL.Ink.secondary} lineLimit={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
+          {isToday ? `to ${Meal.spoken(heroMeal)}` : `to ${Meal.spoken(heroMeal)}, ${formatEnUS(selectedDate, "EEE")}`}
+        </Text>
+        <Spacer minLength={SL.Space.s2} />
+        <Pressable
+          onPress={() => openAdd(heroMeal)}
+          aria-label="See all. Opens all your foods, meals and recipes"
+          style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), color: SL.Signal.action, minHeight: SL.Space.hitMin, background: "transparent", flexShrink: 0, whiteSpace: "nowrap" }}
+        >
+          See all
+        </Pressable>
+      </HStack>
+      <div style={{ alignSelf: "stretch", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: SL.Space.s2 }}>
+        {quickAdds.map(quickCard)}
+      </div>
+    </VStack>
+  );
 
-  // MARK: - The days
+  // MARK: - The week
 
-  const stripRef = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    // reader.scrollTo("today", anchor: .trailing)
-    const el = stripRef.current;
-    if (el) el.scrollLeft = el.scrollWidth;
-  }, []);
-  // Back to today scrolls the strip back to it.
-  useEffect(() => {
-    const el = stripRef.current;
-    if (diaryDay !== undefined || !el) return;
-    el.scrollTo({ left: el.scrollWidth, behavior: reduceMotion ? "auto" : "smooth" });
-  }, [diaryDay]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  /**
-   * What a day came to: its kcal under the date, and under that a small gauge,
-   * the hero's bar in miniature. Full and lime when the day landed within 100
-   * kcal of the goal, full and amber when it went more than 100 over,
-   * part-filled and grey when it fell more than 100 short — how far it got.
-   * Lime is kept for the days that made it, so a good week reads as a row of
-   * lime and a bad day stands out of it. Today is still being eaten, so its
-   * gauge only fills, in white. A dash when nothing was logged.
-   */
-  const dayKcal = (summary: NutritionDay, flags: readonly string[], isToday: boolean): DayKcal => {
-    if (summary.entries.length === 0) return { text: "–", ink: SL.Ink.tertiary, spoken: "Nothing logged" };
-    const text = whole(summary.calories);
-    const target = summary.targets?.calories;
-    if (!NutritionDay.hasTarget(summary) || target === undefined || !(target > 0)) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal` };
-    const reached = Math.min(1, summary.calories / target);
-    if (isToday) return { text, ink: SL.Ink.primary, spoken: `${text} kcal so far`, fill: reached, gauge: colorOpacity(SL.Ink.primary, 0.75) };
-    const gap = whole(Math.round(Math.abs(summary.calories - target)));
-    if (flags.includes("overCalories")) return { text, ink: SL.Signal.attention, spoken: `${text} kcal, ${gap} over your goal`, fill: 1, gauge: SL.Signal.attention };
-    if (flags.includes("underCalories")) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal, ${gap} short of your goal`, fill: reached, gauge: SL.Ink.secondary };
-    return { text, ink: SL.Ink.primary, spoken: `${text} kcal, on your goal`, fill: 1, gauge: SL.Signal.action };
+  /** The days the page shows, oldest first. The first page is the last seven days with today on the right; each page before it is the seven days before that. */
+  const weekDays = (h: NutritionHistory): { days: WeekDay[]; past: NutritionHistory } => {
+    const skip = weekPage === 0 ? 0 : 6 + (weekPage - 1) * 7;
+    const past = NutritionHistory.window(h, { skipping: skip, count: weekPage === 0 ? 6 : 7 });
+    const days: WeekDay[] = [...past.days].reverse().map((d) => ({
+      key: NutritionHistory_Day.id(d), date: d.date, summary: d.summary, fit: NutritionHistory_Day.kcalFit(d),
+    }));
+    if (weekPage === 0) {
+      days.push({
+        key: undefined,
+        date: now,
+        summary: day,
+        fit: NutritionHistory.fit({ calories: day.calories, target: day.targets?.calories, isLogged: day.entries.length > 0, judgesCompleteness: false }),
+      });
+    }
+    return { days, past };
   };
 
-  /** The day's gauge: a short track and how far the day filled it. */
-  const dayGauge = (mark: DayKcal) => {
-    const width = 26;
-    const fill = mark.fill ?? 0;
+  /** Opens a day in the card on top, and goes up to it. */
+  const pickDay = (key: string | undefined) => {
+    setDiaryDay(key);
+    scrollRef.current?.scrollTo({ top: 0, behavior: reduceMotion ? "auto" : "smooth" });
+  };
+
+  const pageButton = (glyph: "chevronLeft" | "chevronRight", label: string, enabled: boolean, action: () => void) => (
+    <SLPress scale={0.9} aria-label={label} disabled={!enabled} onPress={action} style={{ flexShrink: 0 }}>
+      <span style={{ width: SL.Space.hitMin, height: SL.Space.hitMin, display: "grid", placeItems: "center" }}>
+        <span style={{ width: 34, height: 34, borderRadius: "50%", display: "grid", placeItems: "center", background: SL.Surface.raised }}>
+          <SLGlyph name={glyph} size={13} fixed color={enabled ? SL.Ink.primary : colorOpacity(SL.Ink.tertiary, 0.5)} />
+        </span>
+      </span>
+    </SLPress>
+  );
+
+  /** The average against the target, in words as well as colour. */
+  const averagePill = (fit: NutritionHistory_KcalFit, average: number, target: number) => {
+    const gap = whole(rounded(Math.abs(average - target)));
+    const [text, ink, check] = fit.kind === "onGoal"
+      ? ["On target", SL.Signal.action, true]
+      : fit.kind === "over"
+        ? [`${gap} over`, gapInk(fit.meaningful), false]
+        : fit.kind === "short"
+          ? [`${gap} under`, gapInk(fit.meaningful), false]
+          : ["", SL.Ink.secondary, false];
+    if (text === "") return null;
     return (
-      <span aria-hidden style={{ position: "relative", display: "block", width, height: 3, marginTop: 2, borderRadius: SL.Radius.pill, background: mark.gauge === undefined ? "transparent" : "rgba(255,255,255,0.08)", flexShrink: 0 }}>
-        {mark.gauge !== undefined && fill > 0 && (
-          <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: Math.max(3, width * fill), borderRadius: SL.Radius.pill, background: mark.gauge }} />
-        )}
+      <span
+        style={{
+          ...slFont(SL.TypeSize.micro, SL.Weight.semibold),
+          ...slNumerals,
+          color: ink,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: 3,
+          paddingLeft: SL.Space.s2,
+          paddingRight: SL.Space.s2,
+          minHeight: 24,
+          borderRadius: SL.Radius.pill,
+          background: colorOpacity(ink, 0.14),
+          whiteSpace: "nowrap",
+          flexShrink: 0,
+        }}
+      >
+        {check && <SLGlyph name="check" size={10} fixed />}
+        {text}
       </span>
     );
   };
 
-  const dayChip = (date: Date, key: string | undefined, mark: DayKcal, logged: boolean) => {
-    const isSelected = diaryDay === key;
+  /** "2,180 kcal a day" against the target, and what it was worked out from. */
+  const weekSummary = (past: NutritionHistory) => {
+    const complete = NutritionHistory.complete(past).length;
+    const partial = NutritionHistory.partial(past).length;
+    const target = past.calorieTarget;
+    const average = NutritionHistory.averageCalories(past);
+    const fit = NutritionHistory.averageFit(past);
+    const basis = complete === 0
+      ? partial > 0
+        ? "A day counts once it reaches half your goal."
+        : weekPage === 0 ? "Log a whole day to see your average." : "No food was logged these seven days."
+      : `Average of ${complete} complete ${complete === 1 ? "day" : "days"}${weekPage === 0 ? " before today" : ""}${target !== undefined ? ` · target\u00a0${whole(target)}\u00a0kcal` : ""}`;
+    return (
+      <VStack alignment="leading" spacing={2} style={{ alignSelf: "stretch" }}>
+        <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+          {average !== undefined ? (
+            <span style={{ ...slNumerals, whiteSpace: "nowrap", minWidth: 0 }}>
+              <span style={{ ...slFont(SL.TypeSize.title, SL.Weight.bold), color: SL.Ink.primary }}>{whole(rounded(average))}</span>
+              <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.medium), color: SL.Ink.secondary }}> kcal a day</span>
+            </span>
+          ) : (
+            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+              {partial > 0
+                ? `${partial} partly logged ${partial === 1 ? "day" : "days"}`
+                : NutritionHistory.logged(past).length === 0 && weekPage > 0 ? "Nothing logged" : "No complete days yet"}
+            </Text>
+          )}
+          <Spacer minLength={SL.Space.s2} />
+          {fit !== undefined && average !== undefined && target !== undefined && averagePill(fit, average, target)}
+        </HStack>
+        <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+          {basis}
+        </Text>
+        {complete > 0 && partial > 0 && (
+          <Text {...slMeta()} color={SL.Ink.tertiary}>
+            {`${partial} partly logged ${partial === 1 ? "day" : "days"} left out`}
+          </Text>
+        )}
+      </VStack>
+    );
+  };
+
+  const barLook = (item: WeekDay): { fill: string; label: string } => {
+    // Today is still being eaten: the hero's lime, faint, until it ends.
+    if (item.key === undefined) return { fill: colorOpacity(SL.Signal.action, 0.4), label: SL.Ink.primary };
+    switch (item.fit.kind) {
+      case "onGoal": return { fill: SL.Signal.action, label: SL.Ink.primary };
+      case "over":
+      case "short":
+        return item.fit.meaningful
+          ? { fill: SL.Signal.attention, label: SL.Signal.attention }
+          : { fill: colorOpacity(SL.Ink.secondary, 0.55), label: SL.Ink.secondary };
+      case "noGoal": return { fill: colorOpacity(SL.Ink.secondary, 0.55), label: SL.Ink.secondary };
+      default: return { fill: "transparent", label: SL.Ink.tertiary };
+    }
+  };
+
+  const spokenFit = (item: WeekDay): string => {
+    const amount = whole(item.summary.calories);
+    const goal = item.summary.targets?.calories;
+    const gap = goal !== undefined ? whole(rounded(Math.abs(item.summary.calories - goal))) : "";
+    if (item.key === undefined) return item.fit.kind === "empty" ? "Nothing logged yet" : `${amount} kcal so far`;
+    switch (item.fit.kind) {
+      case "empty": return "Nothing logged";
+      case "partial": return `${amount} kcal, partly logged, left out of the average`;
+      case "noGoal": return `${amount} kcal`;
+      case "onGoal": return `${amount} kcal, on your goal`;
+      case "over": return `${amount} kcal, ${gap} over your goal`;
+      case "short": return `${amount} kcal, ${gap} short of your goal`;
+    }
+  };
+
+  const weekColumn = (item: WeekDay, peak: number) => {
+    const isSelected = diaryDay === item.key;
+    const amount = item.summary.calories;
+    const height = Math.max(4, chartHeight * Math.min(1, amount / peak));
+    const look = barLook(item);
     return (
       <SLPress
-        key={key ?? "today"}
+        key={item.key ?? "today"}
         scale={0.94}
-        aria-label={`${key === undefined ? "Today" : formatEnUS(date, "EEEE, MMMM d")}, ${mark.spoken}`}
+        aria-label={`${item.key === undefined ? "Today" : formatEnUS(item.date, "EEEE, d MMMM")}, ${spokenFit(item)}`}
         aria-pressed={isSelected}
-        onPress={() => setDiaryDay(key)}
-        style={{ flexShrink: 0 }}
+        onPress={() => pickDay(item.key)}
+        style={{ flex: "1 1 0", minWidth: 0, display: "flex" }}
       >
         <VStack
-          spacing={3}
+          spacing={SL.Space.s1}
           style={{
-            width: key === undefined ? 52 : 46,
-            height: 76,
-            paddingLeft: 2,
-            paddingRight: 2,
-            justifyContent: "center",
+            flex: "1 1 auto",
+            minWidth: 0,
+            paddingTop: SL.Space.s1,
+            paddingBottom: SL.Space.s1,
             borderRadius: SL.Radius.md,
             background: isSelected ? SL.Surface.raised2 : "transparent",
-            boxShadow: `inset 0 0 0 1px ${isSelected ? SL.Surface.hairlineStrong : "transparent"}`,
-            transition: `background-color ${SL.Motion.base}s ease-out, box-shadow ${SL.Motion.base}s ease-out`,
+            transition: `background-color ${SL.Motion.base}s ease-out`,
           }}
         >
-          <Text size={SL.TypeSize.micro} weight={SL.Weight.medium} color={isSelected ? SL.Ink.primary : SL.Ink.secondary} lineLimit={1}>
-            {key === undefined ? "Today" : formatEnUS(date, "EEE")}
-          </Text>
-          <Text size={SL.TypeSize.lead} weight={SL.Weight.semibold} numerals color={isSelected || logged ? SL.Ink.primary : SL.Ink.secondary}>
-            {formatEnUS(date, "d")}
-          </Text>
-          <span aria-hidden style={{ ...slFixed(11, SL.Weight.semibold), ...slNumerals, color: mark.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "clip", maxWidth: "100%" }}>
-            {mark.text}
+          <span aria-hidden style={{ ...slFixed(10, SL.Weight.semibold), ...slNumerals, color: look.label, height: chartLabel, lineHeight: `${chartLabel}px`, whiteSpace: "nowrap", maxWidth: "100%", overflow: "hidden" }}>
+            {item.fit.kind === "empty" ? "–" : whole(amount)}
           </span>
-          {dayGauge(mark)}
+          <div aria-hidden style={{ height: chartHeight, alignSelf: "stretch", display: "flex", alignItems: "flex-end", justifyContent: "center" }}>
+            {item.fit.kind === "empty" ? (
+              <span style={{ width: 10, height: 2, borderRadius: 1, background: colorOpacity(SL.Ink.tertiary, 0.6) }} />
+            ) : item.fit.kind === "partial" ? (
+              <span style={{ width: 20, height, boxSizing: "border-box", borderRadius: 5, border: `1.5px dashed ${colorOpacity(SL.Ink.secondary, 0.7)}` }} />
+            ) : (
+              <span style={{ width: 20, height, borderRadius: 5, background: look.fill, transition: reduceMotion ? "none" : `height ${spring(0.5, 0.85)}` }} />
+            )}
+          </div>
+          <VStack spacing={0} aria-hidden>
+            <span style={{ ...slFont(SL.TypeSize.micro, isSelected ? SL.Weight.semibold : SL.Weight.medium), color: isSelected ? SL.Ink.primary : SL.Ink.secondary, whiteSpace: "nowrap" }}>
+              {item.key === undefined ? "Today" : formatEnUS(item.date, "EEE")}
+            </span>
+            <span style={{ ...slFont(SL.TypeSize.micro, SL.Weight.regular), ...slNumerals, color: isSelected ? SL.Ink.primary : SL.Ink.tertiary, whiteSpace: "nowrap" }}>
+              {formatEnUS(item.date, "d")}
+            </span>
+          </VStack>
         </VStack>
       </SLPress>
     );
   };
 
   /**
-   * Five weeks and today, today on the right: the weekday, the date, and what
-   * the day came to. Every day opens, and every day can be added to and
-   * corrected.
+   * A bar a day against a dashed target line: lime on the goal, plain for a
+   * normal swing either way, amber only past a tenth of the goal. An outline
+   * is a partly logged day, a dash a day with nothing, the soft bar today so
+   * far. Each opens its day in the card on top.
    */
-  const dayStrip = (() => {
-    const past = [...history.days].reverse();
-    // It runs to the card's edges, so the days scroll under them.
-    const inset = SL.Space.s5;
+  const weekChart = (days: WeekDay[], target: number | undefined) => {
+    const goal = target ?? 0;
+    const peak = Math.max(goal * 1.25, ...days.map((d) => d.summary.calories), 1);
+    const lineY = SL.Space.s1 + chartLabel + SL.Space.s1 + chartHeight * (1 - goal / peak);
     return (
-      <ScrollView
-        axis="horizontal"
-        innerRef={stripRef}
-        style={{ marginLeft: -inset, marginRight: -inset, alignSelf: "stretch" }}
-      >
-        <HStack spacing={SL.Space.s1} style={{ paddingLeft: inset, paddingRight: inset, width: "max-content" }}>
-          {past.map((d) =>
-            dayChip(d.date, NutritionHistory_Day.id(d), dayKcal(d.summary, d.flags, false), NutritionHistory_Day.isLogged(d)),
-          )}
-          {dayChip(now, undefined, dayKcal(day, [], true), day.entries.length > 0)}
-        </HStack>
-      </ScrollView>
+      <div style={{ position: "relative", alignSelf: "stretch", display: "flex", alignItems: "flex-end", gap: 2 }}>
+        {days.map((d) => weekColumn(d, peak))}
+        {goal > 0 && (
+          <div aria-hidden style={{ position: "absolute", left: 0, right: 0, top: lineY, borderTop: `1px dashed ${colorOpacity(SL.Ink.secondary, 0.6)}`, pointerEvents: "none" }} />
+        )}
+      </div>
     );
-  })();
+  };
 
   /**
-   * "This week · 2 of 3 on target": the days of this week before today,
-   * Monday first like Training's week. Today is still being eaten, so it is
-   * not counted yet. Without targets it counts the days logged instead.
+   * The last seven days, rolling — not the calendar week. What leads is the
+   * average of the complete days against the target; under it a bar for each
+   * day against a dashed target line. Today is still being eaten and partly
+   * logged days would drag the average down, so neither is counted, and the
+   * card says so.
    */
-  const weekOverline = (() => {
-    const today = startOfDay(now);
-    const keys = new Set(Schedule.mondayFirstWeek({ containing: now }).filter((d) => d < today).map((d) => Schedule.dateKey(d)));
-    const past = history.days.filter((d) => keys.has(NutritionHistory_Day.id(d)));
-    // On target is the kcal goal, as the strip's numbers show it and the
-    // fortnight line counts it.
-    const onKcalGoal = (d: (typeof past)[number]) =>
-      NutritionHistory_Day.isLogged(d) && NutritionDay.hasTarget(d.summary)
-      && !d.flags.includes("overCalories") && !d.flags.includes("underCalories");
-    const counted = app.targets === undefined
-      ? past.filter(NutritionHistory_Day.isLogged).length
-      : past.filter(onKcalGoal).length;
-    const text = past.length === 0 ? "This week"
-      : app.targets === undefined ? `This week · ${counted} of ${past.length} logged`
-      : `This week · ${counted} of ${past.length} on target`;
-    return <SLOverline text={text} color={past.length > 0 && counted === past.length ? SL.Signal.action : SL.Ink.secondary} />;
-  })();
-
-  /** The week under the day, as Training has it: how this week went so far, then five weeks of days to open, today on the right. */
-  const daysCard = (
-    <div style={{ position: "relative", alignSelf: "stretch", borderRadius: SL.Radius.xl, background: SL.Surface.raised }}>
-      <div style={{ borderRadius: SL.Radius.xl, overflow: "hidden" }}>
-        <VStack alignment="leading" spacing={SL.Space.s3} style={{ paddingLeft: SL.Space.s5, paddingRight: SL.Space.s5, paddingTop: SL.Space.s4, paddingBottom: SL.Space.s3 }}>
-          {weekOverline}
-          {dayStrip}
+  const weekSection = (() => {
+    const page = weekDays(history);
+    const title = (() => {
+      if (weekPage === 0) return "Last 7 days";
+      const first = page.days[0]?.date;
+      const last = page.days[page.days.length - 1]?.date;
+      if (first === undefined || last === undefined) return "Earlier";
+      const sameMonth = first.getMonth() === last.getMonth() && first.getFullYear() === last.getFullYear();
+      return sameMonth ? `${formatEnUS(first, "d")}–${formatEnUS(last, "d MMM")}` : `${formatEnUS(first, "d MMM")} – ${formatEnUS(last, "d MMM")}`;
+    })();
+    return (
+      <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+        <HStack spacing={SL.Space.s1} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, minHeight: SL.Space.hitMin }}>
+          <Text as="h3" {...slLead()} numerals color={SL.Ink.primary}>
+            {title}
+          </Text>
+          <Spacer minLength={SL.Space.s2} />
+          {pageButton("chevronLeft", "Earlier days", weekPage < weekPages - 1, () => setWeekPage((p) => Math.min(weekPages - 1, p + 1)))}
+          {pageButton("chevronRight", "Later days", weekPage > 0, () => setWeekPage((p) => Math.max(0, p - 1)))}
+        </HStack>
+        <VStack alignment="leading" spacing={SL.Space.s4} style={{ alignSelf: "stretch", padding: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) }}>
+          {weekSummary(page.past)}
+          {weekChart(page.days, history.calorieTarget)}
         </VStack>
-      </div>
-      <div aria-hidden style={{ position: "absolute", inset: 0, borderRadius: SL.Radius.xl, border: `${SL.Metric.border}px solid ${SL.Surface.hairline}`, pointerEvents: "none" }} />
-    </div>
-  );
+      </VStack>
+    );
+  })();
 
   // MARK: - The meals
 
@@ -1062,54 +1141,100 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     });
   };
 
-  /** The meal's heading: its icon, name and totals, and while it is folded a line of what was in it. */
+  /** The meal's heading: its icon, name and how many foods, then what it came to. The names are one tap away, whole, rather than cut off here. */
   const mealHeading = (section: MealSection, isOpen: boolean) => {
     const empty = MealSection.isEmpty(section);
     const protein = section.entries.reduce((total, e) => total + e.protein, 0);
+    const count = section.entries.length;
     return (
-      <HStack spacing={SL.Space.s3} style={{ paddingTop: SL.Space.s2, paddingBottom: SL.Space.s2, minHeight: 60, flex: "1 1 auto", minWidth: 0, textAlign: "left" }}>
-        <div
-          aria-hidden
-          style={{
-            width: 34,
-            height: 34,
-            flexShrink: 0,
-            borderRadius: "50%",
-            display: "grid",
-            placeItems: "center",
-            background: empty ? SL.Surface.raised2 : SL.Signal.actionTint,
-          }}
-        >
-          <SFSymbol name={mealSymbol(section.meal)} size={14} weight={600} color={empty ? SL.Ink.tertiary : SL.Signal.action} />
-        </div>
+      <HStack spacing={SL.Space.s3} style={{ paddingTop: SL.Space.s2, paddingBottom: SL.Space.s2, minHeight: 56, flex: "1 1 auto", minWidth: 0, textAlign: "left" }}>
+        <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center" }}>
+          <SFSymbol name={mealSymbol(section.meal)} size={15} weight={600} color={empty ? SL.Ink.tertiary : SL.Signal.action} />
+        </span>
         <VStack alignment="leading" spacing={1} style={{ flex: "1 1 auto", minWidth: 0 }}>
-          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
-            {section.title}
-          </Text>
-          <Text {...slMeta()} numerals color={SL.Ink.secondary} lineLimit={1} style={{ maxWidth: "100%" }}>
+          <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ maxWidth: "100%" }}>
+            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+              {section.title}
+            </Text>
+            {count > 0 && (
+              <Text {...slMeta()} color={SL.Ink.tertiary} lineLimit={1}>
+                {`${count} ${count === 1 ? "food" : "foods"}`}
+              </Text>
+            )}
+          </HStack>
+          <Text {...slMeta()} numerals color={SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.85} style={{ maxWidth: "100%" }}>
             {empty ? "Nothing logged" : `${kcal(section.calories)} · ${whole(protein)} g protein`}
           </Text>
-          {!empty && !isOpen && (
-            <Text {...slMeta()} color={SL.Ink.tertiary} lineLimit={1} style={{ maxWidth: "100%" }}>
-              {section.entries.map((e) => e.name).join(", ")}
-            </Text>
-          )}
         </VStack>
         {!empty && (
           <span
             aria-hidden
             style={{
+              width: 24,
+              height: 24,
+              borderRadius: "50%",
               display: "grid",
               placeItems: "center",
               flexShrink: 0,
+              background: isOpen ? SL.Surface.raised2 : "transparent",
               transform: `rotate(${isOpen ? 180 : 0}deg)`,
-              transition: reduceMotion ? "none" : `transform ${SL.Motion.base}s ease-out`,
+              transition: reduceMotion ? "none" : `transform ${SL.Motion.base}s ease-out, background-color ${SL.Motion.base}s ease-out`,
             }}
           >
-            <SFSymbol name="chevron.down" size={12} weight={600} color={SL.Ink.tertiary} />
+            <SFSymbol name="chevron.down" size={12} weight={600} color={isOpen ? SL.Ink.primary : SL.Ink.tertiary} />
           </span>
         )}
       </HStack>
+    );
+  };
+
+  /** What the same meal held the day before, when today's is still empty: the way to eat the same breakfast again in one tap. */
+  const yesterdays = (meal: Meal): NutritionEntry[] => {
+    const before = history.days[0];
+    if (!isToday || before === undefined) return [];
+    return NutritionDay.sections(before.summary).find((s) => s.meal === meal)?.entries ?? [];
+  };
+
+  const repeatYesterday = (section: MealSection, entries: NutritionEntry[]) => {
+    const moment = new Date();
+    setNow(moment);
+    const stamp = Math.trunc(moment.getTime());
+    const again = entries.map((entry, index) =>
+      FoodMemory.repeated(entry, { on: moment, meal: section.meal, id: `food-${stamp}-${index}`, loggedAt: moment }),
+    );
+    addAll(again, section.title);
+  };
+
+  const repeatRow = (section: MealSection, entries: NutritionEntry[]) => {
+    const total = entries.reduce((sum, e) => sum + e.calories, 0);
+    return (
+      <SLPress
+        scale={0.98}
+        aria-label={`Log the same ${section.title.toLowerCase()} as yesterday: ${entries.map((e) => e.name).join(", ")}, ${kcal(total)}`}
+        onPress={() => repeatYesterday(section, entries)}
+        style={{ display: "flex", alignSelf: "stretch", marginBottom: SL.Space.s1 }}
+      >
+        <HStack
+          spacing={SL.Space.s2}
+          style={{
+            flex: "1 1 auto",
+            minWidth: 0,
+            minHeight: SL.Space.hitMin,
+            paddingLeft: SL.Space.s4 + 22 + SL.Space.s3,
+            paddingRight: SL.Space.s4,
+            color: SL.Signal.action,
+          }}
+        >
+          <SFSymbol name="arrow.counterclockwise" size={12} weight={700} color={SL.Signal.action} />
+          <Text {...slMeta(SL.Weight.semibold)} color={SL.Signal.action} lineLimit={1} style={{ flexShrink: 0 }}>
+            Same as yesterday
+          </Text>
+          <Spacer minLength={SL.Space.s2} />
+          <Text {...slMeta()} numerals color={SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.85}>
+            {kcal(total)}
+          </Text>
+        </HStack>
+      </SLPress>
     );
   };
 
@@ -1118,6 +1243,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     const empty = MealSection.isEmpty(section);
     const isOpen = openMeals.has(section.meal);
     const count = section.entries.length;
+    const before = empty ? yesterdays(section.meal) : [];
     return (
       <VStack spacing={0} style={{ alignSelf: "stretch", alignItems: "stretch" }}>
         <HStack spacing={SL.Space.s2} style={{ paddingLeft: SL.Space.s4, paddingRight: SL.Space.s2 }}>
@@ -1126,7 +1252,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           ) : (
             <SLPress
               scale={0.98}
-              aria-label={`${section.title}, ${kcal(section.calories)}, ${count} ${count === 1 ? "item" : "items"}`}
+              aria-label={`${section.title}, ${kcal(section.calories)}, ${count} ${count === 1 ? "food" : "foods"}. ${isOpen ? "Hides" : "Shows"} its items`}
               aria-expanded={isOpen}
               onPress={() => toggle(section.meal)}
               style={{ flex: "1 1 auto", minWidth: 0, display: "flex" }}
@@ -1142,6 +1268,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
             </span>
           </SLPress>
         </HStack>
+        {before.length > 0 && repeatRow(section, before)}
         {isOpen &&
           section.entries.map((entry) => (
             <div key={entry.id} style={{ position: "relative" }}>
@@ -1153,37 +1280,13 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     );
   };
 
-  /** "Last 14 days · avg 2,350 kcal · on target 4/6 · protein 3/6" */
-  const stretchLine = (() => {
-    const fortnight = app.nutritionHistory({ before: now });
-    const logged = NutritionHistory.logged(fortnight).length;
-    const parts = ["Last 14 days"];
-    const average = NutritionHistory.averageCalories(fortnight);
-    if (average !== undefined) parts.push(`avg ${whole(average)} kcal`);
-    if (fortnight.calorieTarget !== undefined && logged > 0) {
-      parts.push(`on target ${NutritionHistory.daysOnCalories(fortnight)}/${logged}`);
-      parts.push(`protein ${NutritionHistory.daysProteinHit(fortnight)}/${logged}`);
-    }
-    return (
-      <HStack spacing={SL.Space.s2} style={{ paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1, paddingTop: SL.Space.s1, alignSelf: "stretch" }}>
-        <SFSymbol name="chart.bar.fill" size={12} weight={600} color={SL.Ink.tertiary} />
-        <Text {...slMeta()} numerals color={SL.Ink.secondary}>
-          {parts.join(" · ")}
-        </Text>
-      </HStack>
-    );
-  })();
-
-  /** The day's four meals, folded: what each came to and what was in it, with its own ⊕. A tap opens a meal to its items. */
+  /** The day's four meals, folded: what each came to, with its own ⊕. A tap opens a meal to its items. */
   const mealsSection = (() => {
     const count = shown.entries.length;
     return (
       <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
-        <SLSectionHead title="Meals" meta={count === 0 ? undefined : `${count} ${count === 1 ? "item" : "items"}`} />
-        <VStack
-          spacing={0}
-          style={{ alignSelf: "stretch", alignItems: "stretch", background: SL.Surface.raised, border: `1px solid ${SL.Surface.hairline}`, borderRadius: SL.Radius.lg, overflow: "hidden" }}
-        >
+        <SLSectionHead title="Meals" meta={count === 0 ? undefined : `${count} ${count === 1 ? "food" : "foods"} logged`} />
+        <VStack spacing={0} style={{ alignSelf: "stretch", alignItems: "stretch", ...slListCard({ radius: SL.Radius.xl }) }}>
           {NutritionDay.sections(shown).map((section, index) => (
             <div key={MealSection.id(section)} style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
               {index > 0 && <SLHairline />}
@@ -1191,7 +1294,6 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
             </div>
           ))}
         </VStack>
-        {NutritionHistory.logged(history).length > 0 && stretchLine}
       </VStack>
     );
   })();
@@ -1267,6 +1369,11 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     if (!entry) return [];
     const favorite = app.isFavorite(entry);
     const actions = [{ title: favorite ? "Remove from favorites" : "Add to favorites", action: () => app.toggleFavorite(entry) }];
+    // Logged under the wrong meal: it moves as it is, nothing typed again.
+    const current = NutritionDay.sections(shown).find((section) => section.entries.some((e) => e.id === entry.id))?.meal;
+    for (const [meal, title] of MealSection.headings) {
+      if (meal !== current) actions.push({ title: `Move to ${title.toLowerCase()}`, action: () => move(entry, meal) });
+    }
     if (entry.date !== Schedule.dateKey(new Date())) {
       actions.push({
         title: "Log again today",
@@ -1282,19 +1389,19 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
 
   return (
     <SLTabHeaderPinned header={header}>
-      <ScrollView style={{ flex: "1 1 0" }}>
+      <ScrollView innerRef={scrollRef} style={{ flex: "1 1 0" }}>
         {/* 24 between sections, 8 from a section's head to its card. */}
         <VStack
           alignment="leading"
           spacing={SL.Space.s6}
           style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Metric.tabContentTop, paddingBottom: SL.Space.s6 }}
         >
-          {/* The day, then the week it sits in, then what it was made of and ideas for what is still missing — Training's order: today's card first, the week's card under it. */}
+          {/* Status, then the way to log, then what the day was made of, shortcuts, the week, and last the coaching. */}
           {hero}
-          {daysCard}
           {mealNudge}
           {mealsSection}
           {ideasSection}
+          {weekSection}
           {planCard}
         </VStack>
       </ScrollView>

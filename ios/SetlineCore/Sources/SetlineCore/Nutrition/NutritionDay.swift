@@ -217,6 +217,20 @@ public enum Meal: String, CaseIterable, Identifiable, Sendable {
         default: return .avondeten
         }
     }
+
+    /// The meal something logged now most likely belongs to: the hour's
+    /// meal, unless that meal was eaten a while ago already — then whatever
+    /// comes now is a snack. "Log food" opens here, one tap from the others.
+    public static func suggested(at date: Date, entries: [NutritionEntry], calendar: Calendar = .current) -> Meal {
+        let meal = likely(at: date, calendar: calendar)
+        let key = Schedule.dateKey(date, calendar: calendar)
+        let last = entries.filter { $0.date == key && $0.meal == meal.rawValue }.compactMap(\.loggedAt).max()
+        guard let last, date.timeIntervalSince(last) >= snackGap else { return meal }
+        return .snack
+    }
+
+    /// How long after a meal something eaten is taken as a snack.
+    public static let snackGap: TimeInterval = 90 * 60
 }
 
 /// One of the four headings a day is read in (42a), with what sits under it.

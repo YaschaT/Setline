@@ -263,6 +263,27 @@ enum DemoData {
             .init(day: 2, meal: "Ontbijt", name: "Low-fat quark", calories: 145, protein: 26, carbs: 10, fat: 1, amount: 250, unit: "g", hour: 7, minute: 55),
             .init(day: 1, meal: "Avondeten", name: "Rice, cooked", calories: 390, protein: 8, carbs: 86, fat: 1, amount: 250, unit: "g", hour: 19, minute: 0),
             .init(day: 1, meal: "Snack", name: "Whey", calories: 120, protein: 26, carbs: 3, fat: 2, amount: 30, unit: "g", hour: 16, minute: 45),
+
+            // Fuller days, so the week reads like a real one: yesterday on
+            // the goal, Monday a normal swing over, Sunday on it, Friday well
+            // over; the day before yesterday stays partly logged, Saturday empty.
+            .init(day: 1, meal: "Ontbijt", name: "Oatmeal", calories: 375, protein: 15, carbs: 60, fat: 12, amount: 100, unit: "g", hour: 7, minute: 50),
+            .init(day: 1, meal: "Ontbijt", name: "Low-fat quark", calories: 145, protein: 26, carbs: 10, fat: 1, amount: 250, unit: "g", hour: 7, minute: 50),
+            .init(day: 1, meal: "Lunch", name: "Chicken wrap", calories: 610, protein: 42, carbs: 58, fat: 22, amount: 1, unit: "stuk", hour: 12, minute: 40),
+            .init(day: 1, meal: "Avondeten", name: "Salmon", calories: 415, protein: 40, carbs: 0, fat: 26, amount: 200, unit: "g", hour: 19, minute: 0),
+            .init(day: 1, meal: "Snack", name: "Banana", calories: 190, protein: 3, carbs: 27, fat: 1, amount: 1, unit: "stuk", hour: 16, minute: 45),
+            .init(day: 3, meal: "Ontbijt", name: "Oatmeal", calories: 375, protein: 15, carbs: 60, fat: 12, amount: 100, unit: "g", hour: 7, minute: 30),
+            .init(day: 3, meal: "Lunch", name: "Pasta bolognese", calories: 820, protein: 38, carbs: 98, fat: 28, amount: 400, unit: "g", hour: 13, minute: 0),
+            .init(day: 3, meal: "Snack", name: "Protein bar", calories: 230, protein: 20, carbs: 22, fat: 8, amount: 1, unit: "stuk", hour: 16, minute: 0),
+            .init(day: 4, meal: "Ontbijt", name: "Greek yogurt", calories: 300, protein: 25, carbs: 18, fat: 10, amount: 250, unit: "g", hour: 9, minute: 0),
+            .init(day: 4, meal: "Lunch", name: "Chicken wrap", calories: 610, protein: 42, carbs: 58, fat: 22, amount: 1, unit: "stuk", hour: 13, minute: 15),
+            .init(day: 4, meal: "Avondeten", name: "Steak with potatoes", calories: 980, protein: 58, carbs: 70, fat: 44, amount: 450, unit: "g", hour: 19, minute: 30),
+            .init(day: 4, meal: "Snack", name: "Whey", calories: 120, protein: 26, carbs: 3, fat: 2, amount: 30, unit: "g", hour: 16, minute: 30),
+            .init(day: 4, meal: "Snack", name: "Peanut butter toast", calories: 400, protein: 14, carbs: 34, fat: 22, amount: 2, unit: "sneden", hour: 21, minute: 0),
+            .init(day: 6, meal: "Ontbijt", name: "Oatmeal", calories: 375, protein: 15, carbs: 60, fat: 12, amount: 100, unit: "g", hour: 7, minute: 45),
+            .init(day: 6, meal: "Lunch", name: "Pasta bolognese", calories: 820, protein: 38, carbs: 98, fat: 28, amount: 400, unit: "g", hour: 12, minute: 30),
+            .init(day: 6, meal: "Avondeten", name: "Pizza", calories: 1150, protein: 45, carbs: 120, fat: 50, amount: 1, unit: "stuk", hour: 20, minute: 0),
+            .init(day: 6, meal: "Snack", name: "Protein bar", calories: 230, protein: 20, carbs: 22, fat: 8, amount: 1, unit: "stuk", hour: 16, minute: 0),
         ]
         // `-SetlineEmptyDay` keeps the history and leaves today blank, which is
         // the one state the fabricated day cannot otherwise show (42b).

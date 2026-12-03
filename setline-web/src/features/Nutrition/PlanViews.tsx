@@ -16,7 +16,8 @@ import { useApp, type AppState } from "../../data/AppState";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
 import { GoalCheck, WeightGoal } from "../../core/Progress/WeightGoal";
 import { BodyProfile, EnergyCheck, type BodyProfile_Sex, type EnergyCheck_Direction, type EnergyCheck_Status } from "../../core/Progress/EnergyCheck";
-import { NutritionHistory } from "../../core/Nutrition/NutritionHistory";
+import { NutritionHistory, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
+import type { NutritionTargets } from "../../core/Domain/Model";
 import { StateChange } from "../../core/Sync/StateChange";
 import type { ClosedRange } from "../../core/Support/range";
 import { GoalCheckExt, GoalPreference, GoalSheet, GoalSymbol, NutritionReminders } from "../Progress/GoalViews";
@@ -51,7 +52,16 @@ AccountValues.helpers.set(LegacyAdapter.bodyProfileKey, {
   },
 });
 
-/** Everything the plan reads, worked out once per look. */
+/**
+ * Everything the plan reads, worked out once per look.
+ *
+ * One source of truth: the daily target is the one the account holds — set by
+ * you, or taken over from the plan by you. The plan's own figures are an
+ * estimate, shown as one and never applied without a tap. The verdict trusts
+ * the scale first; without a weight trend yet, it measures what was eaten
+ * against your target over the complete days of the last 14, and says which
+ * days those were.
+ */
 export interface NutritionPlan {
   goal?: WeightGoal;
   profile?: BodyProfile;
@@ -59,7 +69,13 @@ export interface NutritionPlan {
   check?: GoalCheck;
   energy?: EnergyCheck;
   direction: EnergyCheck_Direction;
+  /** The last 14 days before today. */
+  history: NutritionHistory;
+  /** The account's daily targets: the ones every screen uses. */
+  targets?: NutritionTargets;
 }
+
+export type NutritionPlan_Tone = "positive" | "neutral" | "attention";
 
 /** "About 1,150", not "1,154": the estimate isn't that exact. */
 const round50 = (value: number) => Math.max(50, Math.round(value / 50) * 50);
@@ -72,10 +88,14 @@ export const PlanCopy = {
     return parts.slice(0, -1).join(", ") + " and " + parts[parts.length - 1];
   },
   kg: (value: number) => value.toFixed(1),
+  kgPlain: (value: number) => value.toFixed(2),
   signedKg: (value: number) => `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(2)}`,
 };
 
 export const NutritionPlan = {
+  /** The verdict needs three whole days of food, not three days with a snack. */
+  daysNeeded: 3,
+
   make(app: AppState, goal: WeightGoal | undefined, profile: BodyProfile | undefined): NutritionPlan {
     const progress = BodyProgress.make({ metrics: app.metrics });
     const latestKg = BodyProgress.latest(progress)?.weightKg;
@@ -84,8 +104,9 @@ export const NutritionPlan = {
         ? undefined
         : GoalCheck.evaluate({ goal, weighIns: GoalCheckExt.weighIns(progress), startedAt: GoalPreference.since });
     const history = app.nutritionHistory();
-    const enough = NutritionHistory.logged(history).length >= 3;
-    const calories = app.targets?.calories;
+    const enough = NutritionHistory.complete(history).length >= NutritionPlan.daysNeeded;
+    const targets = app.targets;
+    const calories = targets?.calories;
     const energy =
       goal !== undefined && profile !== undefined && latestKg !== undefined && BodyProfile.isValid(profile)
         ? EnergyCheck.make({
@@ -98,7 +119,17 @@ export const NutritionPlan = {
             averageProtein: enough ? NutritionHistory.averageProtein(history) : undefined,
           })
         : undefined;
-    return { goal, profile, latestKg, check, energy, direction: EnergyCheck.direction(check?.verdict, energy?.intake ?? "unknown") };
+    // What was eaten is measured against your own target when there is one,
+    // so this card and the day's card never disagree.
+    const intake: EnergyCheck_Status = (() => {
+      if (!enough) return "unknown";
+      const fit = NutritionHistory.averageFit(history);
+      if (history.calorieTarget === undefined || fit === undefined) return energy?.intake ?? "unknown";
+      if (fit.kind === "over" && fit.meaningful) return "high";
+      if (fit.kind === "short" && fit.meaningful) return "low";
+      return "good";
+    })();
+    return { goal, profile, latestKg, check, energy, direction: EnergyCheck.direction(check?.verdict, intake), history, targets };
   },
 
   isSetUp(self: NutritionPlan): boolean {
@@ -114,15 +145,36 @@ export const NutritionPlan = {
     return out;
   },
 
+  calorieTarget(self: NutritionPlan): number | undefined {
+    const kcal = self.targets?.calories;
+    return kcal !== undefined && kcal > 0 ? kcal : undefined;
+  },
+
+  enough(self: NutritionPlan): boolean {
+    return NutritionHistory.complete(self.history).length >= NutritionPlan.daysNeeded;
+  },
+
+  /** The scale has spoken: off pace, or on it. */
+  trendDecides(self: NutritionPlan): boolean {
+    const check = self.check;
+    return check !== undefined && (GoalCheckExt.needsAction(check) || check.verdict.kind === "onTrack");
+  },
+
   headline(self: NutritionPlan): string {
     if (!NutritionPlan.isSetUp(self)) return "Set up your plan";
+    if (self.check && NutritionPlan.trendDecides(self)) return GoalCheckExt.headline(self.check);
+    if (!NutritionPlan.enough(self)) return "Log a few whole days";
+    const fit = NutritionHistory.averageFit(self.history);
+    if (NutritionPlan.calorieTarget(self) !== undefined && fit !== undefined) {
+      if (fit.kind === "onGoal") return "On target";
+      if (fit.kind === "over" && fit.meaningful) return "Above your target";
+      if (fit.kind === "short" && fit.meaningful) return "Below your target";
+      return "Close to your target";
+    }
     switch (self.direction) {
-      case "right":
-        return "You're heading the right way";
-      case "off":
-        return "Slightly off course";
-      case "unknown":
-        return "Log a few days to see";
+      case "right": return "You're heading the right way";
+      case "off": return self.energy?.intake === "high" ? "Eating above the estimate" : "Eating below the estimate";
+      case "unknown": return "Log a few whole days";
     }
   },
 
@@ -131,15 +183,35 @@ export const NutritionPlan = {
       return `Add ${PlanCopy.list(NutritionPlan.missing(self))} and Setline checks your eating against what science says works for you.`;
     }
     const check = self.check;
+    const goalName = WeightGoal.title(self.goal!).toLowerCase();
+    const target = NutritionPlan.calorieTarget(self);
     if (check && GoalCheckExt.needsAction(check)) {
       const kcal = check.dailyKcalAdjustment;
-      const fix = kcal !== undefined && kcal !== 0 ? `About ${kcal > 0 ? "+" : "−"}${Math.abs(kcal)} kcal a day fixes it.` : "Open your plan to see what to change.";
-      return `${GoalCheckExt.headline(check)}. ${fix}`;
+      const change = kcal !== undefined && kcal !== 0 ? `About ${kcal > 0 ? "+" : "−"}${Math.abs(kcal)} kcal a day fixes it` : undefined;
+      const fix = change === undefined ? undefined : target === undefined ? `${change}.` : `${change}: a target of ${PlanCopy.thousands(target + kcal!)} kcal.`;
+      const weekly = check.weeklyKg;
+      const trend = weekly === undefined
+        ? undefined
+        : `Your weight moved ${PlanCopy.signedKg(weekly)} kg a week; a ${WeightGoal.title(check.goal).toLowerCase()} aims for ${PlanCopy.kgPlain(check.targetKg.lowerBound)}–${PlanCopy.kgPlain(check.targetKg.upperBound)} kg.`;
+      return [trend, fix].filter((s): s is string => s !== undefined).join(" ") || `${GoalCheckExt.headline(check)}.`;
     }
-    const goalName = WeightGoal.title(self.goal!).toLowerCase();
-    if (check && check.verdict.kind === "onTrack") return `Your weight moves at the pace your ${goalName} asks for.`;
+    if (check && check.verdict.kind === "onTrack") {
+      return `Your weight moves at the pace your ${goalName} asks for${check.weeklyKg !== undefined ? `: ${PlanCopy.signedKg(check.weeklyKg)} kg a week` : ""}.`;
+    }
+    const average = NutritionHistory.averageCalories(self.history);
+    if (!NutritionPlan.enough(self) || average === undefined) {
+      return `Log your food on ${NutritionPlan.daysNeeded} whole days and your weight a few mornings.`;
+    }
+    const avg = PlanCopy.thousands(Math.round(average));
+    const fit = NutritionHistory.averageFit(self.history);
+    if (target !== undefined && fit !== undefined) {
+      const gap = PlanCopy.thousands(Math.abs(average - target));
+      if (fit.kind === "onGoal") return `You average ${avg} kcal a day, close to your ${PlanCopy.thousands(target)} kcal target.`;
+      if (fit.kind === "over") return `You average ${avg} kcal a day, ${gap} over your ${PlanCopy.thousands(target)} kcal target.`;
+      if (fit.kind === "short") return `You average ${avg} kcal a day, ${gap} under your ${PlanCopy.thousands(target)} kcal target.`;
+    }
     const energy = self.energy;
-    if (!energy) return "Log your weight a few mornings and your food for 3 days.";
+    if (!energy) return `You average ${avg} kcal a day.`;
     switch (energy.intake) {
       case "good":
         return `You eat inside the ${PlanCopy.kcal(energy.calorieRange)} a ${goalName} asks for. The scale confirms it in a week or two.`;
@@ -148,52 +220,116 @@ export const NutritionPlan = {
       case "low":
         return `You eat about ${PlanCopy.thousands(round50(energy.calorieRange.lowerBound - (energy.averageKcal ?? 0)))} kcal a day less than a ${goalName} asks for.`;
       case "unknown":
-        return `Log your food for 3 days and Setline compares it with the ${PlanCopy.kcal(energy.calorieRange)} your goal asks for.`;
+        return `Log your food for ${NutritionPlan.daysNeeded} whole days and Setline compares it with the ${PlanCopy.kcal(energy.calorieRange)} your goal asks for.`;
     }
   },
 
+  /** What the verdict was worked out from, so it can be trusted. */
+  basis(self: NutritionPlan): string | undefined {
+    if (!NutritionPlan.isSetUp(self)) return undefined;
+    if (self.check && NutritionPlan.trendDecides(self)) return `From your weigh-ins over the last ${self.check.days} days.`;
+    const complete = NutritionHistory.complete(self.history).length;
+    const partial = NutritionHistory.partial(self.history).length;
+    if (complete === 0) {
+      return partial > 0
+        ? `${partial} partly logged ${partial === 1 ? "day" : "days"} in the last 14 — a day counts once it reaches half your goal.`
+        : undefined;
+    }
+    let line = `${NutritionPlan.enough(self) ? "Average of" : "So far"} ${complete} complete ${complete === 1 ? "day" : "days"} in the last 14`;
+    if (partial > 0) line += `; ${partial} partly logged left out`;
+    return `${line}.`;
+  },
+
+  /** Where the target stands next to the estimate — said, never applied. */
+  estimateLine(self: NutritionPlan): string | undefined {
+    const energy = self.energy;
+    if (!NutritionPlan.isSetUp(self) || !energy || !self.goal) return undefined;
+    const range = PlanCopy.kcal(energy.calorieRange);
+    const name = WeightGoal.title(self.goal).toLowerCase();
+    if (NutritionPlan.calorieTarget(self) === undefined) {
+      return `Estimate for a ${name}: ${range} and ${energy.proteinRange.lowerBound}–${energy.proteinRange.upperBound} g protein.`;
+    }
+    switch (energy.target) {
+      case "good": return `Your target fits the estimate for a ${name}: ${range}.`;
+      case "high": return `Your target is above the estimate for a ${name}: ${range}. Your weigh-ins will tell which is right.`;
+      case "low": return `Your target is below the estimate for a ${name}: ${range}. Your weigh-ins will tell which is right.`;
+      case "unknown": return undefined;
+    }
+  },
+
+  /** Whether today's targets are the plan's estimate, taken over. */
+  targetIsEstimate(self: NutritionPlan): boolean {
+    const energy = self.energy;
+    const targets = self.targets;
+    if (!energy || !targets) return false;
+    const kcal = Math.round((energy.calorieRange.lowerBound + energy.calorieRange.upperBound) / 2);
+    const protein = Math.round((energy.proteinRange.lowerBound + energy.proteinRange.upperBound) / 2);
+    return targets.calories === kcal && targets.protein === protein;
+  },
+
+  tone(self: NutritionPlan): NutritionPlan_Tone {
+    if (!NutritionPlan.isSetUp(self)) return "positive";
+    if (self.check && NutritionPlan.trendDecides(self)) return GoalCheckExt.needsAction(self.check) ? "attention" : "positive";
+    if (!NutritionPlan.enough(self)) return "neutral";
+    const fit = NutritionHistory.averageFit(self.history);
+    if (NutritionPlan.calorieTarget(self) !== undefined && fit !== undefined) {
+      if (fit.kind === "onGoal") return "positive";
+      return NutritionHistory_KcalFit.isMeaningful(fit) ? "attention" : "neutral";
+    }
+    return self.direction === "right" ? "positive" : self.direction === "off" ? "attention" : "neutral";
+  },
+
   ink(self: NutritionPlan): string {
-    if (!NutritionPlan.isSetUp(self)) return SL.Signal.action;
-    return self.direction === "right" ? SL.Signal.action : self.direction === "off" ? SL.Signal.attention : SL.Ink.secondary;
+    const tone = NutritionPlan.tone(self);
+    return tone === "positive" ? SL.Signal.action : tone === "attention" ? SL.Signal.attention : SL.Ink.secondary;
   },
 
   symbol(self: NutritionPlan): string {
     if (!NutritionPlan.isSetUp(self)) return "scope";
-    return self.direction === "right" ? "checkmark.circle.fill" : self.direction === "off" ? "exclamationmark.triangle.fill" : "hourglass";
+    const tone = NutritionPlan.tone(self);
+    if (tone === "positive") return "checkmark.circle.fill";
+    if (tone === "attention") return "exclamationmark.triangle.fill";
+    return NutritionPlan.enough(self) ? "equal.circle.fill" : "hourglass";
   },
 };
 
-function PlanSymbol({ plan, size, box }: { plan: NutritionPlan; size: number; box: number }) {
+/** The verdict's mark, inline with its headline: no circle behind it. */
+function PlanSymbol({ plan, size }: { plan: NutritionPlan; size: number }) {
   const ink = NutritionPlan.ink(plan);
   const name = NutritionPlan.symbol(plan);
   return (
-    <div style={{ width: box, height: box, borderRadius: "50%", background: colorOpacity(ink, 0.14), display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+    <span aria-hidden style={{ flexShrink: 0, alignSelf: "flex-start", paddingTop: 3 }}>
       {name === "scope" ? <SFSymbol name="target" size={size} weight={700} color={ink} /> : <GoalSymbol name={name} size={size} weight={700} color={ink} />}
-    </div>
+    </span>
   );
 }
 
 // MARK: - The card on Nutrition
 
 /**
- * Weight, goal and whether the eating fits it, on the Nutrition tab where
- * people look for it: one verdict, three numbers, one clear way in.
+ * The coaching, last on Nutrition: one verdict, what it rests on, and your
+ * numbers — your weight, and the targets every screen uses, next to what the
+ * plan estimates. One clear way in.
  */
 export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpen: () => void }) {
   const setUp = NutritionPlan.isSetUp(plan);
   const weekly = plan.check?.weeklyKg;
   const figure = (value: string, label: string) => (
     <VStack spacing={2} style={{ flex: "1 1 0", minWidth: 0 }}>
-      <Text {...slLead(SL.Weight.bold)} numerals color={SL.Ink.primary} lineLimit={1}>{value}</Text>
-      <Text size={SL.TypeSize.micro} weight={SL.Weight.medium} numerals color={SL.Ink.secondary} lineLimit={1}>{label}</Text>
+      <Text {...slLead(SL.Weight.bold)} numerals color={SL.Ink.primary} lineLimit={1} minimumScaleFactor={0.7}>{value}</Text>
+      <Text size={SL.TypeSize.micro} weight={SL.Weight.medium} numerals color={SL.Ink.secondary} lineLimit={1} minimumScaleFactor={0.8}>{label}</Text>
     </VStack>
   );
   const divider = <div style={{ width: 1, height: 30, background: SL.Surface.hairline, flexShrink: 0 }} />;
   const energy = plan.energy;
+  const basis = NutritionPlan.basis(plan);
+  const estimate = NutritionPlan.estimateLine(plan);
+  const kcalTarget = plan.targets?.calories;
+  const proteinTarget = plan.targets?.protein;
   return (
     <Pressable
       onPress={onOpen}
-      aria-label={`${NutritionPlan.headline(plan)}. ${NutritionPlan.sentence(plan)} Opens your plan.`}
+      aria-label={`${NutritionPlan.headline(plan)}. ${NutritionPlan.sentence(plan)}${basis ? ` ${basis}` : ""} Opens your plan.`}
       style={(pressed) => ({
         display: "block",
         width: "100%",
@@ -201,43 +337,52 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
         padding: SL.Space.s4,
         background: SL.Surface.raised,
         borderRadius: SL.Radius.xl,
-        boxShadow: `inset 0 0 0 1px ${plan.direction === "off" && setUp ? colorOpacity(SL.Signal.attention, 0.4) : SL.Surface.hairline}`,
+        boxShadow: `inset 0 0 0 1px ${NutritionPlan.tone(plan) === "attention" && setUp ? colorOpacity(SL.Signal.attention, 0.4) : SL.Surface.hairline}`,
         transform: pressed ? "scale(0.98)" : undefined,
         transition: "transform 120ms ease-out",
       })}
     >
-      <VStack alignment="leading" spacing={SL.Space.s4}>
+      <VStack alignment="leading" spacing={SL.Space.s3}>
         <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
           <SLOverline text={plan.goal ? `Your plan · ${WeightGoal.title(plan.goal)}` : "Your plan"} color={SL.Ink.secondary} />
           <Spacer minLength={SL.Space.s2} />
           <SLGlyph name="chevronRight" size={12} color={SL.Ink.tertiary} />
         </HStack>
-        <HStack alignment="top" spacing={SL.Space.s3}>
-          <PlanSymbol plan={plan} size={17} box={38} />
+        <HStack alignment="top" spacing={SL.Space.s2}>
+          <PlanSymbol plan={plan} size={15} />
           <VStack alignment="leading" spacing={3} style={{ minWidth: 0 }}>
             <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>{NutritionPlan.headline(plan)}</Text>
             <Text {...slMeta()} numerals color={SL.Ink.secondary}>{NutritionPlan.sentence(plan)}</Text>
+            {basis !== undefined && <Text size={SL.TypeSize.micro} weight={SL.Weight.medium} numerals color={SL.Ink.tertiary}>{basis}</Text>}
           </VStack>
         </HStack>
         {setUp && (
-          <HStack spacing={0} style={{ alignSelf: "stretch", padding: `${SL.Space.s3}px 0`, background: SL.Surface.raised2, borderRadius: SL.Radius.md }}>
-            {figure(plan.latestKg !== undefined ? `${PlanCopy.kg(plan.latestKg)} kg` : "—", weekly !== undefined ? `${PlanCopy.signedKg(weekly)} kg/wk` : "weight")}
-            {divider}
-            {figure(energy ? PlanCopy.thousands((energy.calorieRange.lowerBound + energy.calorieRange.upperBound) / 2) : "—", "kcal a day")}
-            {divider}
-            {figure(energy ? `${energy.proteinRange.lowerBound} g+` : "—", "protein")}
-          </HStack>
+          <>
+            <SLHairline style={{ alignSelf: "stretch" }} />
+            <HStack spacing={0} style={{ alignSelf: "stretch" }}>
+              {figure(plan.latestKg !== undefined ? `${PlanCopy.kg(plan.latestKg)} kg` : "—", weekly !== undefined ? `${PlanCopy.signedKg(weekly)} kg/wk` : "weight")}
+              {divider}
+              {kcalTarget !== undefined && kcalTarget > 0
+                ? figure(PlanCopy.thousands(kcalTarget), "kcal target")
+                : figure(energy ? PlanCopy.thousands((energy.calorieRange.lowerBound + energy.calorieRange.upperBound) / 2) : "—", "kcal estimate")}
+              {divider}
+              {proteinTarget !== undefined && proteinTarget > 0
+                ? figure(`${proteinTarget} g`, "protein target")
+                : figure(energy ? `${energy.proteinRange.lowerBound} g+` : "—", "protein estimate")}
+            </HStack>
+            {estimate !== undefined && <Text {...slMeta()} numerals color={SL.Ink.tertiary}>{estimate}</Text>}
+          </>
         )}
         <div
           style={{
             alignSelf: "stretch",
             minHeight: 46,
+            marginTop: SL.Space.s1,
             display: "flex",
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 999,
             background: setUp ? SL.Surface.raised2 : SL.Signal.action,
-            boxShadow: setUp ? `inset 0 0 0 1px ${SL.Surface.hairlineStrong}` : undefined,
           }}
         >
           <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} color={setUp ? SL.Ink.primary : SL.Signal.onAction}>
@@ -375,8 +520,17 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
   const energy = plan.energy;
   const goalName = goal ? WeightGoal.title(goal).toLowerCase() : "goal";
   const paceWords = goal === "cut" ? "minus 0.5–1 % of your weight a week" : goal === "leanBulk" || goal === "bulk" ? "plus a slow weekly gain" : "held steady";
-  const statusWords = (s: EnergyCheck_Status, unknown: string) =>
-    s === "good" ? "Inside the range" : s === "high" ? "Above the range for your goal" : s === "low" ? "Below the range for your goal" : unknown;
+  const targetWords = (s: EnergyCheck_Status) =>
+    s === "good" ? "Inside the estimate" : s === "high" ? "Above the estimate for your goal" : s === "low" ? "Below the estimate for your goal" : "Set one below, or in Targets";
+  const intakeWords = (s: EnergyCheck_Status) => {
+    const complete = NutritionHistory.complete(plan.history).length;
+    const partial = NutritionHistory.partial(plan.history).length;
+    const days = `${complete} complete ${complete === 1 ? "day" : "days"}${partial > 0 ? `, ${partial} partly logged left out` : ""}`;
+    return s === "good" ? `Inside the estimate · ${days}`
+      : s === "high" ? `Above the estimate · ${days}`
+      : s === "low" ? `Below the estimate · ${days}`
+      : `Log ${NutritionPlan.daysNeeded} whole days of food to compare · ${days} so far`;
+  };
   const kcalMid = energy ? Math.round((energy.calorieRange.lowerBound + energy.calorieRange.upperBound) / 2) : 0;
   const proteinMid = energy ? Math.round((energy.proteinRange.lowerBound + energy.proteinRange.upperBound) / 2) : 0;
   const weekly = plan.check?.weeklyKg;
@@ -388,13 +542,14 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
           {/* The verdict */}
           <HStack
             alignment="top"
-            spacing={SL.Space.s3}
+            spacing={SL.Space.s2}
             style={{ alignSelf: "stretch", padding: SL.Space.s4, borderRadius: SL.Radius.lg, background: colorOpacity(ink, 0.08), boxShadow: `inset 0 0 0 1px ${colorOpacity(ink, 0.3)}` }}
           >
-            <PlanSymbol plan={plan} size={20} box={44} />
+            <PlanSymbol plan={plan} size={17} />
             <VStack alignment="leading" spacing={4} style={{ minWidth: 0 }}>
               <Text {...slLead(SL.Weight.bold)} color={SL.Ink.primary}>{NutritionPlan.headline(plan)}</Text>
               <Text {...slBody()} numerals color={SL.Ink.secondary}>{NutritionPlan.sentence(plan)}</Text>
+              {NutritionPlan.basis(plan) !== undefined && <Text {...slMeta()} numerals color={SL.Ink.tertiary}>{NutritionPlan.basis(plan)}</Text>}
             </VStack>
           </HStack>
 
@@ -481,19 +636,19 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
                   `Resting ${PlanCopy.thousands(energy.bmr)} kcal × ${energy.activityFactor.toFixed(2)} for ${energy.activityLabel.toLowerCase()}`,
                 )}
                 <SLHairline style={{ alignSelf: "stretch" }} />
-                {scienceRow(`Eat for a ${goalName}`, PlanCopy.kcal(energy.calorieRange), `Maintenance ${paceWords}`)}
+                {scienceRow(`Estimate for a ${goalName}`, PlanCopy.kcal(energy.calorieRange), `Maintenance ${paceWords}`)}
                 <SLHairline style={{ alignSelf: "stretch" }} />
                 {scienceRow(
-                  "Your calorie target",
+                  NutritionPlan.targetIsEstimate(plan) ? "Your target · taken from this estimate" : "Your target · set by you",
                   app.targets ? `${PlanCopy.thousands(app.targets.calories)} kcal` : "None set",
-                  statusWords(energy.target, "Set one below, or in Targets"),
+                  `${targetWords(energy.target)}. Every screen uses this one.`,
                   energy.target,
                 )}
                 <SLHairline style={{ alignSelf: "stretch" }} />
                 {scienceRow(
-                  "You ate, last 2 weeks",
+                  "Your average · last 14 days",
                   energy.averageKcal !== undefined ? `${PlanCopy.thousands(energy.averageKcal)} kcal a day` : "Not enough logged",
-                  statusWords(energy.intake, "Log 3 days of food to compare"),
+                  intakeWords(energy.intake),
                   energy.intake,
                 )}
                 <SLHairline style={{ alignSelf: "stretch" }} />

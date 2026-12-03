@@ -4,7 +4,7 @@ import type { CSSProperties } from "react";
 import { SL } from "./tokens";
 import {
   Activity, ArrowDown, ArrowUp, ArrowUpRight, BadgeCheck, Bell, BellRing, Camera, ChartColumn, ChartScatter, Check,
-  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleCheck, CirclePlus, CircleUser, CircleX,
+  ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleCheck, CircleEqual, CirclePlus, CircleUser, CircleX,
   CloudUpload, CornerDownRight, Maximize2, Minimize2, History, Dumbbell, Ellipsis, Eye, EyeOff, Flame, Footprints, Gauge, Globe, Grid2x2, Hand,
   HeartPulse, House, Image, Images, Info, ListMusic, Lock, LocateFixed, MapPin, Medal, MessageCircle,
   MessageSquareWarning, Minus, Moon, Mountain, Music, Music2, Pause, Pencil, PersonStanding, Play, Plus, QrCode, Rabbit,
@@ -54,6 +54,7 @@ const MAP: Record<string, LucideIcon> = {
   "chart.dots.scatter": ChartScatter,
   checkmark: Check,
   "checkmark.circle.fill": CircleCheck,
+  "equal.circle.fill": CircleEqual,
   "checkmark.seal.fill": BadgeCheck,
   "checkmark.shield.fill": ShieldCheck,
   "chevron.down": ChevronDown,
@@ -153,7 +154,7 @@ const MAP: Record<string, LucideIcon> = {
 };
 
 /** Filled circles with a mark inside, which SF cuts out of the fill. */
-const KNOCKOUT = new Set(["checkmark.circle.fill", "exclamationmark.circle.fill", "plus.circle.fill", "xmark.circle.fill"]);
+const KNOCKOUT = new Set(["checkmark.circle.fill", "equal.circle.fill", "exclamationmark.circle.fill", "plus.circle.fill", "xmark.circle.fill"]);
 
 const STROKE: Record<number, number> = { 400: 1.75, 500: 2, 600: 2.25, 700: 2.5 };
 

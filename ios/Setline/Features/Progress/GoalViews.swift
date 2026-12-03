@@ -303,10 +303,10 @@ struct GoalCheckCard: View {
     /// was eaten at all, before the target itself is blamed.
     private var eatenLine: String? {
         let history = app.nutritionHistory()
-        guard history.logged.count >= 3, let average = history.averageCalories else { return nil }
+        guard history.complete.count >= 3, let average = history.averageCalories else { return nil }
         let avg = app.display.whole(Decimal(average))
         guard let gap = history.averageGap, let target = history.calorieTarget else {
-            return "You logged \(avg) kcal a day on \(history.logged.count) days."
+            return "You logged \(avg) kcal a day on \(history.complete.count) complete days."
         }
         if abs(gap) <= target / 10 {
             return "You logged \(avg) kcal a day, on your target: the target itself needs to move."

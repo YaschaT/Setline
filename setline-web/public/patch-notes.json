@@ -1,6 +1,17 @@
 {
   "notes": [
     {
+      "id": "2026-12-03",
+      "date": "2026-12-03",
+      "title": "Nutrition, refined",
+      "items": [
+        "Today's card is calmer: what you ate against your goal, what's left, and protein, carbs and fat side by side. “Log food” opens on the meal that fits the hour.",
+        "Quick adds show the whole name, portion, kcal and protein, and say which meal they go to. “Same as yesterday” logs a whole meal again in one tap.",
+        "The last 7 days show your average against your goal, a bar for each day and a dashed goal line. Days with only a little logged no longer drag the average down, and amber only shows for real gaps.",
+        "Hold a food you logged to move it to another meal."
+      ]
+    },
+    {
       "id": "2026-12-02-4",
       "date": "2026-12-02",
       "title": "Ask Tally",

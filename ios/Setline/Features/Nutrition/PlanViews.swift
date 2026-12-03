@@ -37,6 +37,13 @@ enum BodyProfilePreference {
 }
 
 /// Everything the plan reads, worked out once per look.
+///
+/// One source of truth: the daily target is the one the account holds — set
+/// by you, or taken over from the plan by you. The plan's own figures are an
+/// estimate, shown as one and never applied without a tap. The verdict
+/// trusts the scale first; without a weight trend yet, it measures what was
+/// eaten against your target over the complete days of the last 14, and says
+/// which days those were.
 struct NutritionPlan {
     let goal: WeightGoal?
     let profile: BodyProfile?
@@ -44,6 +51,15 @@ struct NutritionPlan {
     let check: GoalCheck?
     let energy: EnergyCheck?
     let direction: EnergyCheck.Direction
+    /// The last 14 days before today.
+    let history: NutritionHistory
+    /// The account's daily targets: the ones every screen uses.
+    let targets: NutritionTargets?
+
+    enum Tone { case positive, neutral, attention }
+
+    /// The verdict needs three whole days of food, not three days with a snack.
+    static let daysNeeded = 3
 
     @MainActor
     static func make(app: AppState, goal: WeightGoal?, profile: BodyProfile?) -> NutritionPlan {
@@ -53,7 +69,8 @@ struct NutritionPlan {
             GoalCheck.evaluate(goal: $0, weighIns: GoalCheck.weighIns(progress), startedAt: GoalPreference.since)
         }
         let history = app.nutritionHistory()
-        let enough = history.logged.count >= 3
+        let enough = history.complete.count >= daysNeeded
+        let targets = app.targets
         let energy: EnergyCheck? = {
             guard let goal, let profile, let latest, profile.isValid() else { return nil }
             return EnergyCheck.make(
@@ -61,13 +78,25 @@ struct NutritionPlan {
                 weightKg: latest,
                 goal: goal,
                 workoutsPerWeek: EnergyCheck.workoutsPerWeek(sessionDates: app.sessions.map(\.date)),
-                calorieTarget: app.targets.map(\.calories).flatMap { $0 > 0 ? $0 : nil },
+                calorieTarget: targets.map(\.calories).flatMap { $0 > 0 ? $0 : nil },
                 averageKcal: enough ? history.averageCalories : nil,
                 averageProtein: enough ? history.averageProtein : nil
             )
         }()
+        // What was eaten is measured against your own target when there is
+        // one, so this card and the day's card never disagree.
+        let intake: EnergyCheck.Status = {
+            guard enough else { return .unknown }
+            guard history.calorieTarget != nil, let fit = history.averageFit else { return energy?.intake ?? .unknown }
+            switch fit {
+            case .over(true): return .high
+            case .short(true): return .low
+            default: return .good
+            }
+        }()
         return NutritionPlan(goal: goal, profile: profile, latestKg: latest, check: check, energy: energy,
-                             direction: EnergyCheck.direction(trend: check?.verdict, intake: energy?.intake ?? .unknown))
+                             direction: EnergyCheck.direction(trend: check?.verdict, intake: intake),
+                             history: history, targets: targets)
     }
 
     var isSetUp: Bool { goal != nil && profile != nil && latestKg != nil }
@@ -81,12 +110,29 @@ struct NutritionPlan {
         return out
     }
 
+    private var calorieTarget: Int? { targets.map(\.calories).flatMap { $0 > 0 ? $0 : nil } }
+    private var enough: Bool { history.complete.count >= Self.daysNeeded }
+    private var trendDecides: Bool {
+        guard let check else { return false }
+        return check.needsAction || check.verdict == .onTrack
+    }
+
     var headline: String {
         guard isSetUp else { return "Set up your plan" }
+        if let check, trendDecides { return check.headline }
+        guard enough else { return "Log a few whole days" }
+        if calorieTarget != nil, let fit = history.averageFit {
+            switch fit {
+            case .onGoal: return "On target"
+            case .over(true): return "Above your target"
+            case .short(true): return "Below your target"
+            default: return "Close to your target"
+            }
+        }
         switch direction {
         case .right: return "You're heading the right way"
-        case .off: return "Slightly off course"
-        case .unknown: return "Log a few days to see"
+        case .off: return energy?.intake == .high ? "Eating above the estimate" : "Eating below the estimate"
+        case .unknown: return "Log a few whole days"
         }
     }
 
@@ -94,37 +140,114 @@ struct NutritionPlan {
         guard isSetUp else {
             return "Add \(PlanCopy.list(missing)) and Setline checks your eating against what science says works for you."
         }
-        if let check, check.needsAction { return check.headline + ". " + (fix ?? "Open your plan to see what to change.") }
-        if let check, check.verdict == .onTrack { return "Your weight moves at the pace your \(check.goal.title.lowercased()) asks for." }
-        guard let energy else { return "Log your weight a few mornings and your food for 3 days." }
+        if let check, check.needsAction {
+            return [trendWords(check), fix].compactMap { $0 }.joined(separator: " ")
+        }
+        if let check, check.verdict == .onTrack {
+            return "Your weight moves at the pace your \(check.goal.title.lowercased()) asks for\(check.weeklyKg.map { ": \(PlanCopy.signedKg($0)) a week" } ?? "")."
+        }
+        guard enough, let average = history.averageCalories else {
+            return "Log your food on \(Self.daysNeeded) whole days and your weight a few mornings."
+        }
+        let avg = PlanCopy.thousands(Int(average.rounded()))
+        if let target = calorieTarget {
+            let gap = PlanCopy.thousands(Int(abs(average - Double(target)).rounded()))
+            switch history.averageFit {
+            case .onGoal?: return "You average \(avg) kcal a day, close to your \(PlanCopy.thousands(target)) kcal target."
+            case .over?: return "You average \(avg) kcal a day, \(gap) over your \(PlanCopy.thousands(target)) kcal target."
+            case .short?: return "You average \(avg) kcal a day, \(gap) under your \(PlanCopy.thousands(target)) kcal target."
+            default: break
+            }
+        }
+        guard let energy else { return "You average \(avg) kcal a day." }
         switch energy.intake {
         case .good: return "You eat inside the \(PlanCopy.kcal(energy.calorieRange)) a \(goal!.title.lowercased()) asks for. The scale confirms it in a week or two."
         case .high: return "You eat about \(PlanCopy.thousands(PlanCopy.round50((energy.averageKcal ?? 0) - energy.calorieRange.upperBound))) kcal a day more than a \(goal!.title.lowercased()) asks for."
         case .low: return "You eat about \(PlanCopy.thousands(PlanCopy.round50(energy.calorieRange.lowerBound - (energy.averageKcal ?? 0)))) kcal a day less than a \(goal!.title.lowercased()) asks for."
-        case .unknown: return "Log your food for 3 days and Setline compares it with the \(PlanCopy.kcal(energy.calorieRange)) your goal asks for."
+        case .unknown: return "Log your food for \(Self.daysNeeded) whole days and Setline compares it with the \(PlanCopy.kcal(energy.calorieRange)) your goal asks for."
         }
+    }
+
+    /// What the verdict was worked out from, so it can be trusted.
+    var basis: String? {
+        guard isSetUp else { return nil }
+        if let check, trendDecides {
+            return "From your weigh-ins over the last \(check.days) days."
+        }
+        let complete = history.complete.count
+        let partial = history.partial.count
+        guard complete > 0 else {
+            return partial > 0 ? "\(partial) partly logged \(partial == 1 ? "day" : "days") in the last 14 — a day counts once it reaches half your goal." : nil
+        }
+        var line = "\(enough ? "Average of" : "So far") \(complete) complete \(complete == 1 ? "day" : "days") in the last 14"
+        if partial > 0 { line += "; \(partial) partly logged left out" }
+        return line + "."
+    }
+
+    private func trendWords(_ check: GoalCheck) -> String? {
+        guard let weekly = check.weeklyKg else { return nil }
+        let pace = "\(PlanCopy.kgPlain(check.targetKg.lowerBound))–\(PlanCopy.kgPlain(check.targetKg.upperBound)) kg"
+        return "Your weight moved \(PlanCopy.signedKg(weekly)) a week; a \(check.goal.title.lowercased()) aims for \(pace)."
     }
 
     private var fix: String? {
         guard let kcal = check?.dailyKcalAdjustment, kcal != 0 else { return nil }
-        return "About \(kcal > 0 ? "+" : "−")\(abs(kcal)) kcal a day fixes it."
+        let change = "About \(kcal > 0 ? "+" : "−")\(abs(kcal)) kcal a day fixes it"
+        guard let target = calorieTarget else { return change + "." }
+        return change + ": a target of \(PlanCopy.thousands(target + kcal)) kcal."
+    }
+
+    /// Where the target stands next to the estimate — said, never applied.
+    var estimateLine: String? {
+        guard isSetUp, let energy, let goal else { return nil }
+        let range = PlanCopy.kcal(energy.calorieRange)
+        let name = goal.title.lowercased()
+        guard calorieTarget != nil else { return "Estimate for a \(name): \(range) and \(energy.proteinRange.lowerBound)–\(energy.proteinRange.upperBound) g protein." }
+        switch energy.target {
+        case .good: return "Your target fits the estimate for a \(name): \(range)."
+        case .high: return "Your target is above the estimate for a \(name): \(range). Your weigh-ins will tell which is right."
+        case .low: return "Your target is below the estimate for a \(name): \(range). Your weigh-ins will tell which is right."
+        case .unknown: return nil
+        }
+    }
+
+    /// Whether today's targets are the plan's estimate, taken over.
+    var targetIsEstimate: Bool {
+        guard let energy, let targets else { return false }
+        let kcal = (energy.calorieRange.lowerBound + energy.calorieRange.upperBound) / 2
+        let protein = (energy.proteinRange.lowerBound + energy.proteinRange.upperBound) / 2
+        return targets.calories == kcal && targets.protein == protein
+    }
+
+    var tone: Tone {
+        guard isSetUp else { return .positive }
+        if let check, trendDecides { return check.needsAction ? .attention : .positive }
+        guard enough else { return .neutral }
+        if calorieTarget != nil, let fit = history.averageFit {
+            if fit == .onGoal { return .positive }
+            return fit.isMeaningful ? .attention : .neutral
+        }
+        switch direction {
+        case .right: return .positive
+        case .off: return .attention
+        case .unknown: return .neutral
+        }
     }
 
     var ink: Color {
-        guard isSetUp else { return SL.Signal.action }
-        switch direction {
-        case .right: return SL.Signal.action
-        case .off: return SL.Signal.attention
-        case .unknown: return SL.Ink.secondary
+        switch tone {
+        case .positive: return SL.Signal.action
+        case .neutral: return SL.Ink.secondary
+        case .attention: return SL.Signal.attention
         }
     }
 
     var symbol: String {
         guard isSetUp else { return "scope" }
-        switch direction {
-        case .right: return "checkmark.circle.fill"
-        case .off: return "exclamationmark.triangle.fill"
-        case .unknown: return "hourglass"
+        switch tone {
+        case .positive: return "checkmark.circle.fill"
+        case .attention: return "exclamationmark.triangle.fill"
+        case .neutral: return enough ? "equal.circle.fill" : "hourglass"
         }
     }
 }
@@ -142,12 +265,18 @@ enum PlanCopy {
         }
     }
     static func kg(_ value: Double) -> String { String(format: "%.1f", value) }
+    static func kgPlain(_ value: Double) -> String { String(format: "%.2f", value) }
+    /// "+0.12 kg", "−0.30 kg".
+    static func signedKg(_ value: Double) -> String {
+        String(format: "%@%.2f kg", value > 0 ? "+" : value < 0 ? "−" : "", abs(value))
+    }
 }
 
 // MARK: - The card on Nutrition
 
-/// Weight, goal and whether the eating fits it, on the Nutrition tab where
-/// people look for it: one verdict, three numbers, one clear way in.
+/// The coaching, last on Nutrition: one verdict, what it rests on, and your
+/// numbers — your weight, and the targets every screen uses, next to what
+/// the plan estimates. One clear way in.
 struct NutritionPlanCard: View {
     @Environment(AppState.self) private var app
     let plan: NutritionPlan
@@ -155,18 +284,16 @@ struct NutritionPlanCard: View {
 
     var body: some View {
         Button(action: onOpen) {
-            VStack(alignment: .leading, spacing: SL.Space.s4) {
+            VStack(alignment: .leading, spacing: SL.Space.s3) {
                 HStack(spacing: SL.Space.s2) {
                     SLOverline(text: plan.goal.map { "Your plan · \($0.title)" } ?? "Your plan", color: SL.Ink.secondary)
                     Spacer(minLength: SL.Space.s2)
                     SLGlyph(name: .chevronRight, size: 12).foregroundStyle(SL.Ink.tertiary)
                 }
-                HStack(alignment: .top, spacing: SL.Space.s3) {
+                HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
                     Image(systemName: plan.symbol)
-                        .font(.system(size: 17, weight: .bold))
+                        .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(plan.ink)
-                        .frame(width: 38, height: 38)
-                        .background(Circle().fill(plan.ink.opacity(0.14)))
                     VStack(alignment: .leading, spacing: 3) {
                         Text(plan.headline).slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
                         Text(plan.sentence)
@@ -174,30 +301,51 @@ struct NutritionPlanCard: View {
                             .foregroundStyle(SL.Ink.secondary)
                             .multilineTextAlignment(.leading)
                             .fixedSize(horizontal: false, vertical: true)
+                        if let basis = plan.basis {
+                            Text(basis)
+                                .font(.sl(SL.TypeSize.micro, SL.Weight.medium))
+                                .slNumerals()
+                                .foregroundStyle(SL.Ink.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 if plan.isSetUp {
+                    SLHairline()
                     HStack(spacing: 0) {
                         figure(plan.latestKg.map { "\(PlanCopy.kg($0)) kg" } ?? "—", trendLabel)
                         divider
-                        figure(plan.energy.map { PlanCopy.thousands(($0.calorieRange.lowerBound + $0.calorieRange.upperBound) / 2) } ?? "—", "kcal a day")
+                        if let kcal = plan.targets?.calories, kcal > 0 {
+                            figure("\(PlanCopy.thousands(kcal))", "kcal target")
+                        } else {
+                            figure(plan.energy.map { PlanCopy.thousands(($0.calorieRange.lowerBound + $0.calorieRange.upperBound) / 2) } ?? "—", "kcal estimate")
+                        }
                         divider
-                        figure(plan.energy.map { "\($0.proteinRange.lowerBound) g+" } ?? "—", "protein")
+                        if let protein = plan.targets?.protein, protein > 0 {
+                            figure("\(protein) g", "protein target")
+                        } else {
+                            figure(plan.energy.map { "\($0.proteinRange.lowerBound) g+" } ?? "—", "protein estimate")
+                        }
                     }
-                    .padding(.vertical, SL.Space.s3)
-                    .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
+                    if let estimate = plan.estimateLine {
+                        Text(estimate)
+                            .slMeta().slNumerals()
+                            .foregroundStyle(SL.Ink.tertiary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 Text(plan.isSetUp ? "Open your plan" : "Set up my plan")
                     .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
                     .foregroundStyle(plan.isSetUp ? SL.Ink.primary : SL.Signal.onAction)
                     .frame(maxWidth: .infinity, minHeight: 46)
                     .background(Capsule().fill(plan.isSetUp ? SL.Surface.raised2 : SL.Signal.action))
-                    .overlay(Capsule().strokeBorder(plan.isSetUp ? SL.Surface.hairlineStrong : .clear, lineWidth: 1))
+                    .padding(.top, SL.Space.s1)
             }
             .padding(SL.Space.s4)
             .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
             .overlay(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                .strokeBorder(plan.direction == .off && plan.isSetUp ? SL.Signal.attention.opacity(0.4) : SL.Surface.hairline, lineWidth: 1))
+                .strokeBorder(plan.tone == .attention && plan.isSetUp ? SL.Signal.attention.opacity(0.4) : SL.Surface.hairline, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(SLPressStyle(scale: 0.98))
@@ -217,7 +365,7 @@ struct NutritionPlanCard: View {
     private func figure(_ value: String, _ label: String) -> some View {
         VStack(spacing: 2) {
             Text(value).font(.sl(SL.TypeSize.lead, SL.Weight.bold)).slNumerals().foregroundStyle(SL.Ink.primary).lineLimit(1).minimumScaleFactor(0.7)
-            Text(label).font(.sl(SL.TypeSize.micro, SL.Weight.medium)).slNumerals().foregroundStyle(SL.Ink.secondary).lineLimit(1)
+            Text(label).font(.sl(SL.TypeSize.micro, SL.Weight.medium)).slNumerals().foregroundStyle(SL.Ink.secondary).lineLimit(1).minimumScaleFactor(0.8)
         }
         .frame(maxWidth: .infinity)
     }
@@ -272,15 +420,16 @@ struct NutritionPlanSheet: View {
     }
 
     private var verdict: some View {
-        HStack(alignment: .top, spacing: SL.Space.s3) {
+        HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
             Image(systemName: plan.symbol)
-                .font(.system(size: 20, weight: .bold))
+                .font(.system(size: 17, weight: .bold))
                 .foregroundStyle(plan.ink)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(plan.ink.opacity(0.14)))
             VStack(alignment: .leading, spacing: 4) {
                 Text(plan.headline).slLead(SL.Weight.bold).foregroundStyle(SL.Ink.primary)
                 Text(plan.sentence).slBody().slNumerals().foregroundStyle(SL.Ink.secondary).fixedSize(horizontal: false, vertical: true)
+                if let basis = plan.basis {
+                    Text(basis).slMeta().slNumerals().foregroundStyle(SL.Ink.tertiary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         .padding(SL.Space.s4)
@@ -408,13 +557,14 @@ struct NutritionPlanSheet: View {
                 scienceRow("Maintenance", "\(PlanCopy.thousands(energy.maintenance)) kcal",
                            "Resting \(PlanCopy.thousands(energy.bmr)) kcal × \(String(format: "%.2f", energy.activityFactor)) for \(energy.activityLabel.lowercased())", status: nil)
                 SLHairline()
-                scienceRow("Eat for a \(goal?.title.lowercased() ?? "goal")", PlanCopy.kcal(energy.calorieRange),
+                scienceRow("Estimate for a \(goal?.title.lowercased() ?? "goal")", PlanCopy.kcal(energy.calorieRange),
                            "Maintenance \(paceWords)", status: nil)
                 SLHairline()
-                scienceRow("Your calorie target", app.targets.map { "\(PlanCopy.thousands($0.calories)) kcal" } ?? "None set",
-                           targetWords(energy.target), status: energy.target)
+                scienceRow(plan.targetIsEstimate ? "Your target · taken from this estimate" : "Your target · set by you",
+                           app.targets.map { "\(PlanCopy.thousands($0.calories)) kcal" } ?? "None set",
+                           targetWords(energy.target) + ". Every screen uses this one.", status: energy.target)
                 SLHairline()
-                scienceRow("You ate, last 2 weeks", energy.averageKcal.map { "\(PlanCopy.thousands($0)) kcal a day" } ?? "Not enough logged",
+                scienceRow("Your average · last 14 days", energy.averageKcal.map { "\(PlanCopy.thousands($0)) kcal a day" } ?? "Not enough logged",
                            intakeWords(energy), status: energy.intake)
                 SLHairline()
                 scienceRow("Protein", energy.averageProtein.map { "\($0) g a day" } ?? "Not enough logged",
@@ -455,19 +605,22 @@ struct NutritionPlanSheet: View {
 
     private func targetWords(_ status: EnergyCheck.Status) -> String {
         switch status {
-        case .good: return "Inside the range"
-        case .high: return "Above the range for your goal"
-        case .low: return "Below the range for your goal"
+        case .good: return "Inside the estimate"
+        case .high: return "Above the estimate for your goal"
+        case .low: return "Below the estimate for your goal"
         case .unknown: return "Set one below, or in Targets"
         }
     }
 
     private func intakeWords(_ energy: EnergyCheck) -> String {
+        let complete = plan.history.complete.count
+        let partial = plan.history.partial.count
+        let days = "\(complete) complete \(complete == 1 ? "day" : "days")" + (partial > 0 ? ", \(partial) partly logged left out" : "")
         switch energy.intake {
-        case .good: return "Inside the range"
-        case .high: return "Above the range"
-        case .low: return "Below the range"
-        case .unknown: return "Log 3 days of food to compare"
+        case .good: return "Inside the estimate · \(days)"
+        case .high: return "Above the estimate · \(days)"
+        case .low: return "Below the estimate · \(days)"
+        case .unknown: return "Log \(NutritionPlan.daysNeeded) whole days of food to compare · \(days) so far"
         }
     }
 

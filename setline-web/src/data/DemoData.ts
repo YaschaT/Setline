@@ -274,6 +274,27 @@ export const DemoData = {
       f(2, "Ontbijt", "Low-fat quark", 145, 26, 10, 1, 250, "g", 7, 55),
       f(1, "Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 0),
       f(1, "Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 45),
+
+      // Fuller days, so the week reads like a real one: yesterday on the
+      // goal, Monday a normal swing over, Sunday on it, Friday well over; the
+      // day before yesterday stays partly logged, Saturday empty.
+      f(1, "Ontbijt", "Oatmeal", 375, 15, 60, 12, 100, "g", 7, 50),
+      f(1, "Ontbijt", "Low-fat quark", 145, 26, 10, 1, 250, "g", 7, 50),
+      f(1, "Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 12, 40),
+      f(1, "Avondeten", "Salmon", 415, 40, 0, 26, 200, "g", 19, 0),
+      f(1, "Snack", "Banana", 190, 3, 27, 1, 1, "stuk", 16, 45),
+      f(3, "Ontbijt", "Oatmeal", 375, 15, 60, 12, 100, "g", 7, 30),
+      f(3, "Lunch", "Pasta bolognese", 820, 38, 98, 28, 400, "g", 13, 0),
+      f(3, "Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0),
+      f(4, "Ontbijt", "Greek yogurt", 300, 25, 18, 10, 250, "g", 9, 0),
+      f(4, "Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 13, 15),
+      f(4, "Avondeten", "Steak with potatoes", 980, 58, 70, 44, 450, "g", 19, 30),
+      f(4, "Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 30),
+      f(4, "Snack", "Peanut butter toast", 400, 14, 34, 22, 2, "sneden", 21, 0),
+      f(6, "Ontbijt", "Oatmeal", 375, 15, 60, 12, 100, "g", 7, 45),
+      f(6, "Lunch", "Pasta bolognese", 820, 38, 98, 28, 400, "g", 12, 30),
+      f(6, "Avondeten", "Pizza", 1150, 45, 120, 50, 1, "stuk", 20, 0),
+      f(6, "Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0),
     ];
     // `emptyDay` keeps the history and leaves today blank, which is the one
     // state the fabricated day cannot otherwise show (42b).
