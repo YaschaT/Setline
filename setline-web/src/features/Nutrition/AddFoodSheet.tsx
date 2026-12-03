@@ -13,7 +13,7 @@ import { SL, slFont } from "../../design/tokens";
 import { FullScreenCover, HStack, Pressable, ScrollView, Sheet, Spacer, Text, VStack, type Binding } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
 import { SLPrimaryButton, colorOpacity, spring } from "../../design/SetlineTokens";
-import { Presentation } from "../../design/support";
+import { Presentation, selectAllOnFocus } from "../../design/support";
 import { slLineHeight } from "../../design/SLDynamicType";
 import { SLSound } from "../../design/SLSound";
 import { SLFoodPhoto, type SLFoodPhoto_Source } from "../../design/components/SLFoodPhoto";
@@ -27,7 +27,7 @@ import { FoodProduct, FoodSearch } from "../../core/Nutrition/FoodSearch";
 import { FavoriteFood, ScannedFood } from "../../core/Nutrition/FoodLookup";
 import { FoodMemory } from "../../core/Nutrition/FoodMemory";
 import { MealRecognition, MealRecognition_Food } from "../../core/Nutrition/MealRecognition";
-import { Meal, MealSection, NutritionEntry } from "../../core/Nutrition/NutritionDay";
+import { Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { Recipe } from "../../core/Nutrition/Recipes";
 import { charCount, trimmingWhitespaces, trimmingWhitespacesAndNewlines } from "../../core/Support/nutrition";
 import { addDays, formatEnUS, isSameDay } from "../../core/Support/calendar";
@@ -40,12 +40,13 @@ import { SavedMeal } from "../../core/Nutrition/SavedMeal";
 type Scanner = "barcode" | "photo";
 
 /** `AddFoodSheet.Source` — which list shows under the ways to add while nothing is searched. */
-export type AddFoodSheet_Source = "Recent" | "My meals" | "Recipes";
+export type AddFoodSheet_Source = "Recent" | "Past days" | "My meals" | "Recipes";
 export const AddFoodSheet_Source = {
   recent: "Recent" as AddFoodSheet_Source,
+  days: "Past days" as AddFoodSheet_Source,
   meals: "My meals" as AddFoodSheet_Source,
   recipes: "Recipes" as AddFoodSheet_Source,
-  allCases: ["Recent", "My meals", "Recipes"] as AddFoodSheet_Source[],
+  allCases: ["Recent", "Past days", "My meals", "Recipes"] as AddFoodSheet_Source[],
 };
 type Field = "query" | "name" | "amount" | "unit" | "calories" | "protein" | "carbs" | "fat";
 
@@ -106,6 +107,9 @@ export function AddFoodSheet({
   if (openRecipe) lastRecipe.current = openRecipe;
   /** Which list shows under the ways to add while nothing is searched. */
   const [source, setSource] = useState<AddFoodSheet_Source>(AddFoodSheet_Source.recent);
+  /** Past days: the items ticked to log again, and how many days are open. */
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const [daysShown, setDaysShown] = useState(7);
   const lastScanner = useRef<Scanner | undefined>(undefined);
   if (scanning) lastScanner.current = scanning;
   const [query, setQuery] = useState("");
@@ -608,6 +612,204 @@ export function AddFoodSheet({
     );
   })();
 
+
+  // MARK: - Past days
+
+  /**
+   * The days with something on them, newest first: every one, not only the
+   * last weeks — older ones open seven at a time. Never this sheet's own
+   * day, and never a day still to come.
+   */
+  const earlierDays: string[] = (() => {
+    const own = Schedule.dateKey(date);
+    const today = Schedule.dateKey(new Date());
+    return [...new Set(app.nutritionEntries.map((e) => e.date))].filter((key) => key !== own && key <= today).sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+  })();
+
+  const toggle = (ids: string[], on: boolean) =>
+    setPicked((current) => {
+      const next = new Set(current);
+      for (const id of ids) {
+        if (on) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+
+  /** The ticked items, in the order they were eaten. */
+  const pickedEntries = app.nutritionEntries.filter((e) => picked.has(e.id));
+  const pickedCalories = pickedEntries.reduce((total, e) => total + e.calories, 0);
+
+  /** The ticked items, logged again together on this sheet's day and meal. */
+  const logPicked = () => {
+    const stamp = Math.trunc(Date.now());
+    const entries = pickedEntries.map((entry, index) => FoodMemory.repeated(entry, { on: date, meal: chosen, id: `food-${stamp}-${index}` }));
+    if (entries.length === 0) return;
+    setPicked(new Set());
+    if (onLogAll) onLogAll(entries);
+    else entries.forEach(onLog);
+  };
+
+  const pastItem = (entry: NutritionEntry) => {
+    const on = picked.has(entry.id);
+    const detail = [NutritionEntry.portion(entry), kcal(entry.calories), `${whole(entry.protein)} g protein`].filter((s): s is string => s !== undefined).join(" · ");
+    return (
+      <SLPress
+        key={entry.id}
+        scale={0.985}
+        onPress={() => toggle([entry.id], !on)}
+        aria-pressed={on}
+        aria-label={`${entry.name}, ${detail}`}
+        style={{ alignSelf: "stretch", textAlign: "left", background: "transparent" }}
+      >
+        <HStack spacing={SL.Space.s3} style={{ minHeight: SL.Space.hitMin, paddingTop: 3, paddingBottom: 3 }}>
+          <span
+            aria-hidden
+            style={{
+              width: 22,
+              height: 22,
+              flexShrink: 0,
+              borderRadius: "50%",
+              display: "grid",
+              placeItems: "center",
+              background: on ? SL.Signal.action : "transparent",
+              boxShadow: `inset 0 0 0 1.5px ${on ? SL.Signal.action : SL.Surface.hairlineStrong}`,
+              transition: `background ${SL.Motion.fast}s ease-out, box-shadow ${SL.Motion.fast}s ease-out`,
+            }}
+          >
+            {on && <SFSymbol name="checkmark" size={12} weight={700} color={SL.Signal.onAction} />}
+          </span>
+          <VStack alignment="leading" spacing={1} style={{ flex: "1 1 0", minWidth: 0 }}>
+            <Text {...slBody(on ? SL.Weight.semibold : SL.Weight.regular)} color={SL.Ink.primary}>
+              {entry.name}
+            </Text>
+            <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+              {detail}
+            </Text>
+          </VStack>
+        </HStack>
+      </SLPress>
+    );
+  };
+
+  /** One meal of that day: its name and kcal, a way to tick all of it, and its items to tick one by one. */
+  const pastMeal = (section: MealSection) => {
+    const ids = section.entries.map((e) => e.id);
+    const all = ids.length > 0 && ids.every((id) => picked.has(id));
+    return (
+      <VStack key={section.title} alignment="leading" spacing={0} style={{ alignSelf: "stretch", alignItems: "stretch" }}>
+        <HStack spacing={SL.Space.s2} style={{ minHeight: SL.Space.hitMin }}>
+          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+            {section.title}
+          </Text>
+          <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+            {kcal(section.calories)}
+          </Text>
+          <Spacer minLength={SL.Space.s2} />
+          <SLPress
+            scale={0.95}
+            onPress={() => toggle(ids, !all)}
+            aria-label={all ? `Untick ${section.title}` : `Tick all of ${section.title}`}
+            style={{
+              flexShrink: 0,
+              minHeight: 32,
+              paddingLeft: SL.Space.s3,
+              paddingRight: SL.Space.s3,
+              borderRadius: SL.Radius.pill,
+              background: all ? SL.Surface.raised2 : SL.Signal.actionTint,
+              display: "grid",
+              placeItems: "center",
+            }}
+          >
+            <Text {...slMeta(SL.Weight.semibold)} color={all ? SL.Ink.secondary : SL.Signal.action}>
+              {all ? "Untick all" : "Tick all"}
+            </Text>
+          </SLPress>
+        </HStack>
+        {section.entries.map(pastItem)}
+      </VStack>
+    );
+  };
+
+  /** "Yesterday", "Tuesday 1 Dec", with the year once it is not this one. */
+  const dayTitle = (day: Date) => {
+    const now = new Date();
+    if (isSameDay(day, now)) return "Today";
+    if (isSameDay(day, addDays(now, -1))) return "Yesterday";
+    return day.getFullYear() === now.getFullYear() ? formatEnUS(day, "EEEE d MMM") : formatEnUS(day, "EEE d MMM yyyy");
+  };
+
+  const dayBlock = (key: string) => {
+    const day = Schedule.date({ fromKey: key }) ?? date;
+    const summary = NutritionDay.make({ dateKey: key, entries: app.nutritionEntries.filter((e) => e.date === key), targets: undefined });
+    const sections = NutritionDay.sections(summary).filter((s) => !MealSection.isEmpty(s));
+    return (
+      <VStack key={key} alignment="leading" spacing={0} style={{ alignSelf: "stretch", alignItems: "stretch" }}>
+        <HStack role="heading" aria-level={3} spacing={SL.Space.s2} style={{ paddingTop: 22, paddingBottom: SL.Space.s2 }}>
+          <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} tracking={SL.TypeSize.micro * 0.06} color={SL.Ink.secondary}>
+            {dayTitle(day).toUpperCase()}
+          </Text>
+          <Spacer minLength={SL.Space.s2} />
+          <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} numerals color={SL.Ink.tertiary}>
+            {kcal(summary.calories)}
+          </Text>
+        </HStack>
+        <VStack
+          alignment="leading"
+          spacing={0}
+          style={{
+            alignItems: "stretch",
+            paddingLeft: SL.Space.s3,
+            paddingRight: SL.Space.s3,
+            paddingTop: SL.Space.s2,
+            paddingBottom: SL.Space.s2,
+            borderRadius: SL.Radius.lg,
+            background: SL.Surface.ground,
+            border: `${SL.Metric.border}px solid ${SL.Surface.hairline}`,
+          }}
+        >
+          {sections.map((section, index) => (
+            <div key={section.title} style={{ display: "flex", flexDirection: "column" }}>
+              {index > 0 && <SLHairline style={{ marginTop: SL.Space.s1, marginBottom: SL.Space.s1 }} />}
+              {pastMeal(section)}
+            </div>
+          ))}
+        </VStack>
+      </VStack>
+    );
+  };
+
+  /**
+   * Every earlier day something was logged, newest first, as it was eaten:
+   * meal by meal, each item at the amount it had. Tick items — or a whole
+   * meal at once — and they are added together to the meal chosen above, on
+   * the day this sheet adds to.
+   */
+  const pastDays =
+    earlierDays.length === 0 ? (
+      <Text {...slBody()} color={SL.Ink.secondary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.body }), paddingTop: 22 }}>
+        Nothing logged on other days yet. Days you log show up here, so you can take a whole meal from them again.
+      </Text>
+    ) : (
+      <>
+        {earlierDays.slice(0, daysShown).map(dayBlock)}
+        {earlierDays.length > daysShown && (
+          <SLPress
+            scale={0.98}
+            onPress={() => setDaysShown((n) => n + 7)}
+            style={{ marginTop: SL.Space.s4, alignSelf: "stretch", minHeight: SL.Space.hitMin, borderRadius: SL.Radius.pill, background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}
+          >
+            <Text {...slBody(SL.Weight.semibold)} color={SL.Signal.action}>
+              {`Show ${Math.min(7, earlierDays.length - daysShown)} earlier days`}
+            </Text>
+          </SLPress>
+        )}
+        <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...footnoteStyle, paddingTop: SL.Space.s3 }}>
+          {`Tick what you ate again; it's added to ${Meal.spoken(chosen)} at the same amount. Tap it in your day afterwards to change the grams.`}
+        </Text>
+      </>
+    );
+
   // MARK: - Own values
 
   const value = (text: string) => NumberInput.value(text);
@@ -737,6 +939,8 @@ export function AddFoodSheet({
                   ownValuesInvitation(SL.Space.s4)
                 ) : source === AddFoodSheet_Source.recent ? (
                   memory
+                ) : source === AddFoodSheet_Source.days ? (
+                  pastDays
                 ) : source === AddFoodSheet_Source.meals ? (
                   mealsBlock
                 ) : (
@@ -749,6 +953,14 @@ export function AddFoodSheet({
           </>
         )}
       </div>
+
+      {!manual && !isSearch && source === AddFoodSheet_Source.days && pickedEntries.length > 0 && (
+        <div style={{ flexShrink: 0, display: "flex", flexDirection: "column", paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingBottom: `calc(${SL.Space.s3}px + env(safe-area-inset-bottom))`, background: SL.Surface.raised }}>
+          <SLPrimaryButton onPress={logPicked}>
+            {`Add ${pickedEntries.length} to ${Meal.spoken(chosen)} · ${kcal(pickedCalories)}`}
+          </SLPrimaryButton>
+        </div>
+      )}
 
       {manual && (
         <div style={{ flexShrink: 0, display: "flex", flexDirection: "column", paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingBottom: `calc(${SL.Space.s3}px + env(safe-area-inset-bottom))`, background: SL.Surface.raised }}>
@@ -891,7 +1103,10 @@ function OwnField({
           inputMode={numeric ? "decimal" : "text"}
           autoCapitalize={numeric ? "none" : "sentences"}
           autoCorrect={numeric ? "off" : undefined}
-          onFocus={onFocus}
+          onFocus={(e) => {
+            onFocus();
+            if (numeric) selectAllOnFocus(e);
+          }}
           onBlur={onBlur}
           onChange={(e) => {
             const next = e.target.value;

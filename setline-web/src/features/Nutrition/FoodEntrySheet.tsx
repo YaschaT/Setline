@@ -12,7 +12,7 @@ import { SL, slFont, slNumerals } from "../../design/tokens";
 import { HStack, Menu, Pressable, ScrollView, Spacer, Text, VStack } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
 import { SLOutlineButton, SLPrimaryButton, colorOpacity } from "../../design/SetlineTokens";
-import { Presentation } from "../../design/support";
+import { Presentation, selectAllOnFocus } from "../../design/support";
 import { SLSound } from "../../design/SLSound";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { slBody, slMeta } from "../../design/components/SLText";
@@ -264,7 +264,10 @@ export function FoodEntrySheet({
             inputMode="decimal"
             value={amountText}
             size={Math.max(1, amountText.length)}
-            onFocus={() => setFocused("amount")}
+            onFocus={(e) => {
+              setFocused("amount");
+              selectAllOnFocus(e);
+            }}
             onBlur={() => setFocused((f) => (f === "amount" ? undefined : f))}
             onChange={(e) => {
               const filtered = NumberInput.numericOnly(e.target.value);
@@ -323,7 +326,10 @@ export function FoodEntrySheet({
           inputMode="decimal"
           value={text}
           placeholder={which === "calories" ? plain(energy) : "0"}
-          onFocus={() => setFocused(which)}
+          onFocus={(e) => {
+            setFocused(which);
+            selectAllOnFocus(e);
+          }}
           onBlur={() => setFocused((f) => (f === which ? undefined : f))}
           onChange={(e) => {
             const filtered = NumberInput.numericOnly(e.target.value);

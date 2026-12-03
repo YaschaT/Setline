@@ -251,6 +251,39 @@ struct SLRowButtonStyle: ButtonStyle {
     }
 }
 
+extension View {
+    /// Selects everything in a number field the moment it is focused, so a
+    /// number typed into it writes over the old one instead of landing after
+    /// it — "100" tapped and typed "85" is 85, not 10085.
+    func slSelectsAll(_ text: String, when focused: Bool, selection: Binding<TextSelection?>) -> some View {
+        onChange(of: focused) { _, now in
+            guard now, !text.isEmpty else { return }
+            // After the tap has placed its caret, or the caret wins.
+            DispatchQueue.main.async {
+                selection.wrappedValue = TextSelection(range: text.startIndex..<text.endIndex)
+            }
+        }
+    }
+}
+
+/// A number field that selects what is in it when it is tapped, so what is
+/// typed writes over the old number. For fields nothing else focuses.
+struct SLNumberField: View {
+    let placeholder: String
+    @Binding var text: String
+    var keyboard: UIKeyboardType = .decimalPad
+
+    @State private var pick: TextSelection?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        TextField(placeholder, text: $text, selection: $pick)
+            .keyboardType(keyboard)
+            .focused($focused)
+            .slSelectsAll(text, when: focused, selection: $pick)
+    }
+}
+
 /// A progress bar as the redesign draws it: a quiet track and a fill that
 /// stops at full.
 struct SLBar: View {

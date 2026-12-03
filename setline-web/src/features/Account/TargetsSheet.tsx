@@ -5,7 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { SL, slFont, slNumerals } from "../../design/tokens";
 import { HStack, ScrollView, Spacer, Text, VStack } from "../../design/swiftui";
-import { PressButton, Presentation } from "../../design/support";
+import { PressButton, Presentation, selectAllOnFocus } from "../../design/support";
 import { SLPrimaryButton } from "../../design/SetlineTokens";
 import { SLEyebrow, SLHairline, slBody, slHitTarget, slMeta, slTitle } from "../../design/components/SLText";
 import type { NutritionTargets } from "../../core/Domain/Model";
@@ -148,7 +148,10 @@ function Field(p: { label: string; value: string; set: (v: string) => void; macr
             const filtered = [...e.target.value].filter((c) => /[0-9]/.test(c)).slice(0, 5).join("");
             p.set(filtered);
           }}
-          onFocus={() => p.setFocused(p.macro)}
+          onFocus={(e) => {
+            p.setFocused(p.macro);
+            selectAllOnFocus(e);
+          }}
           onBlur={() => p.setFocused(undefined)}
           style={{
             ...slFont(SL.TypeSize.lead, SL.Weight.medium),

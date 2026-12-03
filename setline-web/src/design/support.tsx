@@ -15,6 +15,19 @@ import {
 import "./design.css";
 
 /** `import.meta.env.BASE_URL`, safe outside Vite. */
+/**
+ * Selects everything in a number field the moment it is focused, so a number
+ * typed in writes over the old one instead of landing after it — "100" tapped
+ * and typed "85" is 85, not 10085.
+ */
+export function selectAllOnFocus(event: { currentTarget: HTMLInputElement }): void {
+  const field = event.currentTarget;
+  // After the tap or click has placed its caret, or the caret wins.
+  window.setTimeout(() => {
+    if (document.activeElement === field) field.select();
+  }, 0);
+}
+
 export function assetURL(path: string): string {
   let base = "/";
   try {

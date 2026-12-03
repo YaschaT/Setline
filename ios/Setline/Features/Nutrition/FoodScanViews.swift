@@ -296,6 +296,8 @@ struct FoodPhotoScanSheet: View {
     @State private var said: [Said] = []
     /// The row whose grams are open; one at a time.
     @State private var editing: UUID?
+    /// Per row, the food its grams are scaled from and what that last gave.
+    @State private var resized: [UUID: (from: ScannedFood, to: ScannedFood)] = [:]
     /// How many rows of a fresh plate have landed so far; nil once all have.
     @State private var landed: Int?
 
@@ -847,7 +849,18 @@ struct FoodPhotoScanSheet: View {
                 HStack(spacing: SL.Space.s2) {
                     GramsStepper(grams: Binding(
                         get: { items.indices.contains(index) ? items[index].grams : item.grams },
-                        set: { if items.indices.contains(index) { items[index] = items[index].scaled(to: $0) } }
+                        set: { grams in
+                            guard items.indices.contains(index) else { return }
+                            // From the food as it stood before its grams were
+                            // first changed, unless something else changed it
+                            // since: typing "185" passes 1 and 18 on the way,
+                            // and rounding at each would leave 185 g at 370 kcal.
+                            let current = items[index]
+                            let from = resized[current.id].flatMap { $0.to == current ? $0.from : nil } ?? current
+                            let next = from.scaled(to: grams)
+                            resized[current.id] = (from, next)
+                            items[index] = next
+                        }
                     ), serving: nil, compact: true)
                     if let others = alternatives[item.id], !others.isEmpty {
                         otherMatch(others, for: item, at: index)
@@ -1947,24 +1960,24 @@ private struct ScanMessage: View {
 }
 
 /// Grams, changed in steps of 10 (or set to the serving), the way a lifter
-/// thinks about a portion.
+/// thinks about a portion — or typed exactly: a tap on the number selects
+/// it, so what is typed writes over it.
 struct GramsStepper: View {
     @Binding var grams: Double
     let serving: Double?
     var compact = false
 
+    @State private var text = ""
+    @State private var pick: TextSelection?
+    @FocusState private var typing: Bool
+
     var body: some View {
         HStack(spacing: SL.Space.s2) {
-            stepButton("minus") { grams = max(5, grams - 10) }
-            Text("\(Int(grams.rounded())) g")
-                .font(.sl(compact ? SL.TypeSize.body : SL.TypeSize.title, SL.Weight.semibold))
-                .monospacedDigit()
-                .foregroundStyle(SL.Ink.primary)
-                .frame(minWidth: compact ? 64 : 88)
-                .contentTransition(.numericText(value: grams))
-            stepButton("plus") { grams += 10 }
+            stepButton("minus", label: "10 grams less") { grams = max(5, grams - 10) }
+            field
+            stepButton("plus", label: "10 grams more") { grams += 10 }
             Spacer(minLength: 0)
-            if let serving, serving > 0, serving != grams {
+            if let serving, serving > 0, serving.rounded() != grams.rounded(), !typing {
                 Button("1 serving · \(Int(serving)) g") { grams = serving }
                     .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
                     .foregroundStyle(SL.Ink.secondary)
@@ -1974,19 +1987,67 @@ struct GramsStepper: View {
             }
         }
         .animation(.snappy, value: grams)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Amount")
-        .accessibilityValue("\(Int(grams.rounded())) grams")
-        .accessibilityAdjustableAction { direction in
-            switch direction {
-            case .increment: grams += 10
-            case .decrement: grams = max(5, grams - 10)
-            @unknown default: break
+        .onAppear { text = Self.plain(grams) }
+        .onChange(of: grams) { _, new in
+            if !typing { text = Self.plain(new) }
+        }
+        .onChange(of: typing) { _, now in
+            // Left alone, the field says the grams in use again.
+            if !now { text = Self.plain(grams) }
+        }
+        .slSelectsAll(text, when: typing, selection: $pick)
+    }
+
+    /// The number in a box of its own, which says it can be typed in.
+    private var field: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 3) {
+            TextField("", text: $text, selection: $pick)
+                .keyboardType(.numberPad)
+                .font(.sl(compact ? SL.TypeSize.body : SL.TypeSize.title, SL.Weight.semibold))
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .fixedSize()
+                .foregroundStyle(SL.Ink.primary)
+                .tint(SL.Signal.action)
+                .focused($typing)
+                .onChange(of: text) { _, new in
+                    let digits = String(new.filter(\.isNumber).prefix(4))
+                    if digits != new { text = digits; return }
+                    guard typing, let value = Double(digits), value > 0 else { return }
+                    grams = value
+                }
+                .accessibilityLabel("Grams")
+            Text("g")
+                .font(.sl(compact ? SL.TypeSize.meta : SL.TypeSize.body, SL.Weight.medium))
+                .foregroundStyle(SL.Ink.secondary)
+        }
+        .padding(.horizontal, SL.Space.s3)
+        .frame(minWidth: compact ? 68 : 92, minHeight: compact ? 36 : 44)
+        .background(
+            RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
+                .fill(typing ? SL.Surface.raised2 : SL.Surface.ground)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
+                .strokeBorder(typing ? SL.Signal.action : SL.Surface.hairlineStrong, lineWidth: SL.Metric.border)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { typing = true }
+        .toolbar {
+            if typing {
+                ToolbarItemGroup(placement: .keyboard) {
+                    Spacer()
+                    Button("Done") { typing = false }
+                        .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+                        .foregroundStyle(SL.Signal.action)
+                }
             }
         }
     }
 
-    private func stepButton(_ symbol: String, action: @escaping () -> Void) -> some View {
+    private static func plain(_ grams: Double) -> String { "\(Int(grams.rounded()))" }
+
+    private func stepButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 14, weight: .bold))
@@ -1995,6 +2056,7 @@ struct GramsStepper: View {
                 .background(Circle().fill(SL.Surface.raised2))
         }
         .buttonStyle(SLPressStyle(scale: 0.9))
+        .accessibilityLabel(label)
     }
 }
 

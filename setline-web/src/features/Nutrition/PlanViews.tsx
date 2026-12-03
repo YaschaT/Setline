@@ -21,6 +21,7 @@ import { StateChange } from "../../core/Sync/StateChange";
 import type { ClosedRange } from "../../core/Support/range";
 import { GoalCheckExt, GoalPreference, GoalSheet, GoalSymbol, NutritionReminders } from "../Progress/GoalViews";
 import { WeighInSheet } from "../Progress/WeighInSheet";
+import { selectAllOnFocus } from "../../design/support";
 
 // MARK: - Height, sex and age
 
@@ -350,6 +351,7 @@ export function NutritionPlanSheet({ onClose }: { onClose: () => void }) {
           inputMode="numeric"
           aria-label={label}
           value={value}
+          onFocus={selectAllOnFocus}
           placeholder={placeholder}
           onChange={(e) => onChange(e.target.value.replace(/[^0-9]/g, "").slice(0, 3))}
           style={{

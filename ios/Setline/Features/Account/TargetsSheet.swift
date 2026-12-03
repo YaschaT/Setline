@@ -16,6 +16,14 @@ struct TargetsSheet: View {
     @State private var fat = ""
     @FocusState private var focused: Macro?
 
+    /// What is selected in each number field: all of it, the moment it is
+    /// tapped, so a number typed in writes over the old one.
+    @State private var picks: [Macro: TextSelection] = [:]
+
+    private func pick(_ field: Macro) -> Binding<TextSelection?> {
+        Binding(get: { picks[field] }, set: { picks[field] = $0 })
+    }
+
     private enum Macro: Hashable { case calories, protein, carbs, fat }
 
     var body: some View {
@@ -98,8 +106,9 @@ struct TargetsSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             SLEyebrow(text: label.uppercased(), size: SL.TypeSize.micro)
             HStack(spacing: SL.Space.s2) {
-                TextField("", text: text)
+                TextField("", text: text, selection: pick(macro))
                     .keyboardType(.numberPad)
+                    .slSelectsAll(text.wrappedValue, when: focused == macro, selection: pick(macro))
                     .font(.sl(SL.TypeSize.lead, SL.Weight.medium))
                     .slNumerals()
                     .foregroundStyle(SL.Ink.primary)

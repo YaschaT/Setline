@@ -39,6 +39,14 @@ struct FoodEntrySheet: View {
     @State private var check: Check = .idle
     @FocusState private var focused: Field?
 
+    /// What is selected in each number field: all of it, the moment it is
+    /// tapped, so a number typed in writes over the old one.
+    @State private var picks: [Field: TextSelection] = [:]
+
+    private func pick(_ field: Field) -> Binding<TextSelection?> {
+        Binding(get: { picks[field] }, set: { picks[field] = $0 })
+    }
+
     private enum Field: Hashable { case name, amount, calories, protein, carbs, fat }
 
     enum Check: Equatable {
@@ -252,7 +260,7 @@ struct FoodEntrySheet: View {
                 step("minus", by: -entry.step, label: "Less")
                 Spacer(minLength: 0)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    TextField("", text: $amountText)
+                    TextField("", text: $amountText, selection: pick(.amount))
                         .keyboardType(.decimalPad)
                         .font(.sl(28, SL.Weight.semibold))
                         .monospacedDigit()
@@ -261,6 +269,7 @@ struct FoodEntrySheet: View {
                         .foregroundStyle(SL.Ink.primary)
                         .tint(SL.Signal.action)
                         .focused($focused, equals: .amount)
+                        .slSelectsAll(amountText, when: focused == .amount, selection: pick(.amount))
                         .onChange(of: amountText) { _, new in
                             let filtered = NumberInput.numericOnly(new)
                             if filtered != new { amountText = filtered; return }
@@ -368,13 +377,14 @@ struct FoodEntrySheet: View {
                 .foregroundStyle(SL.Ink.tertiary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-            TextField("", text: text, prompt: Text(field == .calories ? Self.plain(energy) : "0").foregroundColor(SL.Ink.tertiary))
+            TextField("", text: text, selection: pick(field), prompt: Text(field == .calories ? Self.plain(energy) : "0").foregroundColor(SL.Ink.tertiary))
                 .keyboardType(.decimalPad)
                 .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
                 .monospacedDigit()
                 .foregroundStyle(SL.Ink.primary)
                 .tint(SL.Signal.action)
                 .focused($focused, equals: field)
+                .slSelectsAll(text.wrappedValue, when: focused == field, selection: pick(field))
                 .onChange(of: text.wrappedValue) { _, new in
                     let filtered = NumberInput.numericOnly(new)
                     if filtered != new { text.wrappedValue = filtered; return }

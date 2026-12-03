@@ -15,6 +15,7 @@ import { NumberDisplay, NumberInput } from "../../core/Engine/NumberDisplay";
 import { Meal, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { SavedMeal } from "../../core/Nutrition/SavedMeal";
 import { Recipe, Recipe_Ingredient } from "../../core/Nutrition/Recipes";
+import { selectAllOnFocus } from "../../design/support";
 
 interface Draft {
   id: string;
@@ -111,6 +112,7 @@ export function MealBuilderSheet({
         inputMode="decimal"
         placeholder="0"
         value={draft[key]}
+        onFocus={selectAllOnFocus}
         onChange={(event) => update(draft.id, { [key]: NumberInput.numericOnly(event.target.value) })}
         style={{ ...inputStyle, ...slFont(SL.TypeSize.body, SL.Weight.medium), fontVariantNumeric: "tabular-nums" }}
       />

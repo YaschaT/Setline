@@ -13,7 +13,7 @@ import { SL, slFont, slNumerals } from "../../design/tokens";
 import { HStack, Menu, Pressable, ScrollView, Spacer, Text, VStack, type Binding } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
 import { SLOutlineButton, SLPrimaryButton, SLQuietButton, colorOpacity } from "../../design/SetlineTokens";
-import { DashedBorder, PressButton, useReduceMotion } from "../../design/support";
+import { DashedBorder, PressButton, selectAllOnFocus, useReduceMotion } from "../../design/support";
 import { SLSound } from "../../design/SLSound";
 import { SLFlow } from "../../design/components/SLFlow";
 import { SLFoodPhoto } from "../../design/components/SLFoodPhoto";
@@ -456,6 +456,8 @@ interface ScanState {
   said: Said[];
   /** The row whose grams are open; one at a time. */
   editing?: string;
+  /** Per row, the food its grams are scaled from and what that last gave. */
+  resized: Record<string, { from: ScannedFood; to: ScannedFood }>;
   /** A fresh plate is landing, one food at a time. */
   landing: boolean;
   /** Every photo shown, to let go of when the sheet closes. */
@@ -517,6 +519,7 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     typing: false,
     said: [],
     landing: false,
+    resized: {},
     urls: [],
   });
   const s = ref.current;
@@ -1478,9 +1481,18 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
               grams={{
                 value: s.items[index]?.grams ?? item.grams,
                 set: (v) => {
-                  if (!s.items[index]) return;
+                  const current = s.items[index];
+                  if (!current) return;
+                  // From the food as it stood before its grams were first
+                  // changed, unless something else changed it since: typing
+                  // "185" passes 1 and 18 on the way, and rounding at each
+                  // would leave 185 g at 370 kcal.
+                  const held = s.resized[current.id];
+                  const from = held !== undefined && held.to === current ? held.from : current;
+                  const next = ScannedFood.scaled(from, { to: v });
+                  s.resized = { ...s.resized, [current.id]: { from, to: next } };
                   const items = [...s.items];
-                  items[index] = ScannedFood.scaled(items[index], { to: v });
+                  items[index] = next;
                   s.items = items;
                   bump();
                 },
@@ -2097,9 +2109,19 @@ function ScanMessage({ symbol, title, text }: { symbol: string; title: string; t
   );
 }
 
-/** Grams, changed in steps of 10 (or set to the serving), the way a lifter thinks about a portion. */
+/**
+ * Grams, changed in steps of 10 (or set to the serving), the way a lifter
+ * thinks about a portion — or typed exactly: a tap on the number selects it,
+ * so what is typed writes over it.
+ */
 export function GramsStepper({ grams, serving, compact = false }: { grams: Binding<number>; serving?: number; compact?: boolean }) {
   const shown = Math.trunc(rounded(grams.value));
+  const [typing, setTyping] = useState(false);
+  const [text, setText] = useState(String(shown));
+  // Left alone, the field says the grams in use.
+  useEffect(() => {
+    if (!typing) setText(String(shown));
+  }, [shown, typing]);
   const stepButton = (symbol: string, label: string, action: () => void) => (
     <SLPress scale={0.9} onPress={action} aria-label={label} style={{ borderRadius: "50%", flexShrink: 0 }}>
       <div style={{ width: compact ? 34 : 40, height: compact ? 34 : 40, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
@@ -2109,13 +2131,66 @@ export function GramsStepper({ grams, serving, compact = false }: { grams: Bindi
   );
   return (
     <HStack spacing={SL.Space.s2} role="group" aria-label={`Amount, ${shown} grams`} style={{ flex: "1 1 auto", minWidth: 0 }}>
-      {stepButton("minus", "Less", () => grams.set(Math.max(5, grams.value - 10)))}
-      <Text size={compact ? SL.TypeSize.body : SL.TypeSize.title} weight={SL.Weight.semibold} numerals color={SL.Ink.primary} align="center" style={{ minWidth: compact ? 64 : 88, ...slNumerals }}>
-        {`${shown} g`}
-      </Text>
-      {stepButton("plus", "More", () => grams.set(grams.value + 10))}
+      {stepButton("minus", "10 grams less", () => grams.set(Math.max(5, grams.value - 10)))}
+      {/* The number in a box of its own, which says it can be typed in. */}
+      <label
+        style={{
+          display: "flex",
+          alignItems: "baseline",
+          justifyContent: "center",
+          gap: 3,
+          minWidth: compact ? 68 : 92,
+          minHeight: compact ? 36 : 44,
+          paddingLeft: SL.Space.s3,
+          paddingRight: SL.Space.s3,
+          boxSizing: "border-box",
+          borderRadius: SL.Radius.md,
+          background: typing ? SL.Surface.raised2 : SL.Surface.ground,
+          boxShadow: `inset 0 0 0 ${SL.Metric.border}px ${typing ? SL.Signal.action : SL.Surface.hairlineStrong}`,
+          cursor: "text",
+          flexShrink: 0,
+          transition: `background-color ${SL.Motion.base}s ease-out, box-shadow ${SL.Motion.base}s ease-out`,
+          paddingTop: compact ? 6 : 8,
+        }}
+      >
+        <input
+          aria-label="Grams"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          value={text}
+          onFocus={(e) => {
+            setTyping(true);
+            selectAllOnFocus(e);
+          }}
+          onBlur={() => setTyping(false)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+          }}
+          onChange={(e) => {
+            const digits = e.target.value.replace(/[^0-9]/g, "").slice(0, 4);
+            setText(digits);
+            const typed = Number(digits);
+            if (digits !== "" && typed > 0) grams.set(typed);
+          }}
+          style={{
+            ...slFont(compact ? SL.TypeSize.body : SL.TypeSize.title, SL.Weight.semibold),
+            ...slNumerals,
+            width: `${Math.max(1, text.length) + 0.4}ch`,
+            textAlign: "right",
+            color: SL.Ink.primary,
+            caretColor: SL.Signal.action,
+            background: "transparent",
+            border: "none",
+            outline: "none",
+            padding: 0,
+            margin: 0,
+          }}
+        />
+        <span aria-hidden style={{ ...slFont(compact ? SL.TypeSize.meta : SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary }}>g</span>
+      </label>
+      {stepButton("plus", "10 grams more", () => grams.set(grams.value + 10))}
       <Spacer minLength={0} />
-      {serving !== undefined && serving > 0 && serving !== grams.value && (
+      {serving !== undefined && serving > 0 && Math.round(serving) !== Math.round(grams.value) && !typing && (
         <Pressable
           onPress={() => grams.set(serving)}
           style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), color: SL.Ink.secondary, paddingLeft: SL.Space.s3, paddingRight: SL.Space.s3, minHeight: 34, borderRadius: SL.Radius.pill, background: SL.Surface.raised2, flexShrink: 0, whiteSpace: "nowrap" }}

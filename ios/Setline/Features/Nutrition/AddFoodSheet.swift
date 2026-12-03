@@ -51,14 +51,26 @@ struct AddFoodSheet: View {
     @State private var carbs = ""
     @State private var fat = ""
     @FocusState private var focused: Field?
+
+    /// What is selected in each number field: all of it, the moment it is
+    /// tapped, so a number typed in writes over the old one.
+    @State private var picks: [Field: TextSelection] = [:]
+
+    private func pick(_ field: Field) -> Binding<TextSelection?> {
+        Binding(get: { picks[field] }, set: { picks[field] = $0 })
+    }
     @State private var buildingMeal = false
     @State private var editingMeal: SavedMeal?
     @State private var openRecipe: Recipe?
     /// Which list shows under the ways to add while nothing is searched.
     @State private var source: Source = .recent
+    /// Past days: the items ticked to log again, and how many days are shown.
+    @State private var picked: Set<String> = []
+    @State private var daysShown = 7
 
     enum Source: String, CaseIterable, Identifiable {
         case recent = "Recent"
+        case days = "Past days"
         case meals = "My meals"
         case recipes = "Recipes"
         var id: String { rawValue }
@@ -145,6 +157,7 @@ struct AddFoodSheet: View {
                         } else {
                             switch source {
                             case .recent: memory
+                            case .days: pastDays
                             case .meals: mealsBlock
                             case .recipes:
                                 RecipeList(meal: chosen, caloriesLeft: caloriesLeft, display: app.display) { openRecipe = $0 }
@@ -163,6 +176,20 @@ struct AddFoodSheet: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(SL.Surface.raised)
         .safeAreaInset(edge: .bottom) {
+            if !manual, !isSearch, source == .days, !picked.isEmpty {
+                let chosenEntries = pickedEntries
+                let kcal = chosenEntries.reduce(0) { $0 + $1.calories }
+                Button { logPicked() } label: {
+                    Text("Add \(chosenEntries.count) to \(chosen.spoken) · \(app.display.kcal(Decimal(kcal)))")
+                        .contentTransition(.numericText(value: kcal))
+                }
+                .buttonStyle(SLPrimaryButtonStyle())
+                .padding(.horizontal, SL.Space.gutterSession)
+                .padding(.bottom, SL.Space.s3)
+                .frame(maxWidth: .infinity)
+                .background(SL.Surface.raised)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
             if manual {
                 Button { logOwn() } label: { Text("Add to \(chosen.spoken)") }
                     .buttonStyle(SLPrimaryButtonStyle())
@@ -181,6 +208,11 @@ struct AddFoodSheet: View {
             let arguments = ProcessInfo.processInfo.arguments
             if let flag = arguments.firstIndex(of: "-SetlineScan"), arguments.indices.contains(flag + 1) {
                 scanning = Scanner(rawValue: arguments[flag + 1])
+            }
+            // `-SetlineAddSource "Past days"` opens on that list.
+            if let flag = arguments.firstIndex(of: "-SetlineAddSource"), arguments.indices.contains(flag + 1),
+               let wanted = Source(rawValue: arguments[flag + 1]) {
+                source = wanted
             }
         }
         #endif
@@ -479,6 +511,207 @@ struct AddFoodSheet: View {
                 .padding(.top, SL.Space.s3)
             ownValuesInvitation.padding(.top, SL.Space.s4)
         }
+    }
+
+    // MARK: - Past days
+
+    /// Every earlier day something was logged, newest first, as it was eaten:
+    /// meal by meal, each item at the amount it had. Tick items — or a whole
+    /// meal at once — and they are added together to the meal chosen above,
+    /// on the day this sheet adds to.
+    @ViewBuilder
+    private var pastDays: some View {
+        let keys = earlierDays
+        if keys.isEmpty {
+            Text("Nothing logged on other days yet. Days you log show up here, so you can take a whole meal from them again.")
+                .slBody()
+                .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.body)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(SL.Ink.secondary)
+                .padding(.top, 22)
+        } else {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(keys.prefix(daysShown), id: \.self) { key in
+                    dayBlock(key)
+                }
+            }
+            if keys.count > daysShown {
+                Button {
+                    daysShown += 7
+                } label: {
+                    Text("Show \(min(7, keys.count - daysShown)) earlier days")
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Signal.action)
+                        .frame(maxWidth: .infinity, minHeight: SL.Space.hitMin)
+                        .background(Capsule().fill(SL.Signal.actionTint))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(SLPressStyle(scale: 0.98))
+                .padding(.top, SL.Space.s4)
+            }
+            Text("Tick what you ate again; it's added to \(chosen.spoken) at the same amount. Tap it in your day afterwards to change the grams.")
+                .slMeta()
+                .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.meta)
+                .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(SL.Ink.tertiary)
+                .padding(.top, SL.Space.s3)
+        }
+    }
+
+    /// The days with something on them, newest first: every one, not only
+    /// the last weeks — older ones open seven at a time. Never this sheet's
+    /// own day, and never a day still to come.
+    private var earlierDays: [String] {
+        let own = Schedule.dateKey(date)
+        let today = Schedule.dateKey(Date())
+        return Set(app.nutritionEntries.map(\.date))
+            .filter { $0 != own && $0 <= today }
+            .sorted(by: >)
+    }
+
+    private func dayBlock(_ key: String) -> some View {
+        let day = Schedule.date(fromKey: key) ?? date
+        let summary = NutritionDay.make(entries: app.nutritionEntries, on: day, targets: nil)
+        let sections = summary.sections.filter { !$0.isEmpty }
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: SL.Space.s2) {
+                Text(Self.dayTitle(day).uppercased())
+                    .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                    .tracking(SL.TypeSize.micro * 0.06)
+                    .foregroundStyle(SL.Ink.secondary)
+                Spacer(minLength: SL.Space.s2)
+                Text(app.display.kcal(Decimal(summary.calories)))
+                    .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.tertiary)
+            }
+            .padding(.top, 22)
+            .padding(.bottom, SL.Space.s2)
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isHeader)
+
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(sections.enumerated()), id: \.element.id) { index, section in
+                    if index > 0 { SLHairline().padding(.vertical, SL.Space.s1) }
+                    pastMeal(section)
+                }
+            }
+            .padding(.horizontal, SL.Space.s3)
+            .padding(.vertical, SL.Space.s2)
+            .background(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous).fill(SL.Surface.ground))
+            .overlay(
+                RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous)
+                    .strokeBorder(SL.Surface.hairline, lineWidth: SL.Metric.border)
+            )
+        }
+    }
+
+    /// One meal of that day: its name and kcal, a way to tick all of it, and
+    /// its items to tick one by one.
+    private func pastMeal(_ section: MealSection) -> some View {
+        let ids = section.entries.map(\.id)
+        let all = !ids.isEmpty && ids.allSatisfy(picked.contains)
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: SL.Space.s2) {
+                Text(section.title)
+                    .slBody(SL.Weight.semibold)
+                    .foregroundStyle(SL.Ink.primary)
+                Text(app.display.kcal(Decimal(section.calories)))
+                    .slMeta()
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.secondary)
+                Spacer(minLength: SL.Space.s2)
+                Button {
+                    withAnimation(.snappy) {
+                        if all { picked.subtract(ids) } else { picked.formUnion(ids) }
+                    }
+                } label: {
+                    Text(all ? "Untick all" : "Tick all")
+                        .slMeta(SL.Weight.semibold)
+                        .foregroundStyle(all ? SL.Ink.secondary : SL.Signal.action)
+                        .padding(.horizontal, SL.Space.s3)
+                        .frame(minHeight: 32)
+                        .background(Capsule().fill(all ? SL.Surface.raised2 : SL.Signal.actionTint))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(SLPressStyle(scale: 0.95))
+                .accessibilityLabel(all ? "Untick \(section.title)" : "Tick all of \(section.title)")
+            }
+            .frame(minHeight: SL.Space.hitMin)
+            ForEach(section.entries) { entry in
+                pastItem(entry)
+            }
+        }
+    }
+
+    private func pastItem(_ entry: NutritionEntry) -> some View {
+        let on = picked.contains(entry.id)
+        return Button {
+            withAnimation(.snappy) {
+                if on { picked.remove(entry.id) } else { picked.insert(entry.id) }
+            }
+        } label: {
+            HStack(spacing: SL.Space.s3) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(on ? SL.Signal.action : SL.Surface.hairlineStrong, lineWidth: 1.5)
+                    if on {
+                        Circle().fill(SL.Signal.action)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: 11, weight: .heavy))
+                            .foregroundStyle(SL.Signal.onAction)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
+                .frame(width: 22, height: 22)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(entry.name)
+                        .slBody(on ? SL.Weight.semibold : SL.Weight.regular)
+                        .foregroundStyle(SL.Ink.primary)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text([entry.portion, app.display.kcal(Decimal(entry.calories)), "\(app.display.whole(Decimal(entry.protein))) g protein"]
+                        .compactMap { $0 }.joined(separator: " · "))
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.vertical, 3)
+            .frame(maxWidth: .infinity, minHeight: SL.Space.hitMin, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLPressStyle(scale: 0.985))
+        .accessibilityAddTraits(on ? .isSelected : [])
+        .accessibilityHint(on ? "Unticks it" : "Ticks it to add again")
+    }
+
+    /// The ticked items, in the order they were eaten.
+    private var pickedEntries: [NutritionEntry] {
+        app.nutritionEntries.filter { picked.contains($0.id) }
+    }
+
+    /// The ticked items, logged again together on this sheet's day and meal.
+    private func logPicked() {
+        let stamp = Int(Date().timeIntervalSince1970 * 1000)
+        let entries = pickedEntries.enumerated().map { index, entry in
+            FoodMemory.repeated(entry, on: date, meal: chosen, id: "food-\(stamp)-\(index)")
+        }
+        guard !entries.isEmpty else { return }
+        picked = []
+        if let onLogAll { onLogAll(entries) } else { entries.forEach(onLog) }
+    }
+
+    /// "Yesterday", "Tuesday 1 Dec", with the year once it is not this one.
+    private static func dayTitle(_ day: Date) -> String {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(day) { return "Today" }
+        if calendar.isDateInYesterday(day) { return "Yesterday" }
+        if calendar.isDate(day, equalTo: Date(), toGranularity: .year) {
+            return day.formatted(.dateTime.weekday(.wide).day().month(.abbreviated))
+        }
+        return day.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year())
     }
 
     /// Your own meals: the ones you saved, each with what goes in it
@@ -830,8 +1063,9 @@ struct AddFoodSheet: View {
         VStack(alignment: .leading, spacing: 2) {
             SLEyebrow(text: label.uppercased(), size: SL.TypeSize.micro)
             HStack(spacing: SL.Space.s2) {
-                TextField("", text: text)
+                TextField("", text: text, selection: pick(field))
                     .keyboardType(numeric ? .decimalPad : .default)
+                    .slSelectsAll(text.wrappedValue, when: numeric && focused == field, selection: pick(field))
                     .textInputAutocapitalization(numeric ? .never : .sentences)
                     .autocorrectionDisabled(numeric)
                     .onChange(of: text.wrappedValue) { _, new in
