@@ -290,43 +290,61 @@ struct FoodPhotoScanSheet: View {
     @State private var leftOut: Set<UUID> = []
     @State private var picking: UIImagePickerController.SourceType?
     @FocusState private var typing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The conversation so far, oldest first. What Tally says now is drawn
+    /// after it, live, and joins it when the person answers.
+    @State private var said: [Said] = []
+    /// The row whose grams are open; one at a time.
+    @State private var editing: UUID?
+    /// How many rows of a fresh plate have landed so far; nil once all have.
+    @State private var landed: Int?
+
+    private struct Said: Identifiable {
+        enum Kind {
+            case tally(String)
+            case you(String)
+            case photo(UIImage)
+        }
+        let id = UUID()
+        let kind: Kind
+    }
+
+    /// Ideas to tap on an empty plate: each one is read like typed words.
+    private static let ideas = ["2 eggs and toast", "Protein shake", "Spaghetti bolognese", "Coffee with milk"]
 
     var body: some View {
         VStack(spacing: 0) {
-            ScanTopBar(title: "Ask Tally", subtitle: "Say what you ate, or snap a photo", onClose: onClose)
+            ScanTopBar(title: "Ask Tally", subtitle: destination, onClose: onClose)
                 .padding(.horizontal, SL.Space.gutterSession)
                 .padding(.top, SL.Space.s3)
                 .padding(.bottom, SL.Space.s3)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: SL.Space.s4) {
-                    // One place to talk: Tally asks, the chips under it answer.
-                    tallyCard
-                    switch phase {
-                    case .start:
-                        captureTiles
-                        Label("Tally reads your photo with Google's Gemini AI. Setline doesn't keep it.", systemImage: "sparkles")
-                            .font(.sl(SL.TypeSize.micro, SL.Weight.regular))
-                            .foregroundStyle(SL.Ink.tertiary)
-                            .frame(maxWidth: .infinity)
-                    case .reading:
-                        if photo != nil { photoStrip }
-                        ScanWorking(text: "Reading your plate…")
-                            .frame(maxWidth: .infinity)
-                            .padding(.top, SL.Space.s4)
-                    case .results:
-                        if photo != nil { photoStrip }
-                        results
-                    case .empty:
-                        if photo != nil { photoStrip }
-                        captureTiles
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: SL.Space.s4) {
+                        thread
+                        switch phase {
+                        case .start, .empty:
+                            startOptions
+                                .transition(.opacity)
+                        case .reading:
+                            EmptyView()
+                        case .results:
+                            plate
+                                .transition(.opacity.combined(with: .offset(y: 12)))
+                        }
                     }
+                    .padding(.horizontal, SL.Space.gutterSession)
+                    .padding(.top, SL.Space.s2)
+                    .padding(.bottom, SL.Space.s6)
+                    .animation(.snappy, value: items.map(\.id))
+                    .animation(.snappy, value: phase)
                 }
-                .padding(.horizontal, SL.Space.gutterSession)
-                .padding(.bottom, SL.Space.s4)
-                .animation(.snappy, value: items.map(\.id))
+                .scrollDismissesKeyboard(.interactively)
+                .onChange(of: said.count) { follow(reader) }
+                .onChange(of: phase) { follow(reader) }
+                .onChange(of: thinking) { follow(reader) }
             }
-            .scrollDismissesKeyboard(.interactively)
 
             dock
         }
@@ -339,9 +357,11 @@ struct FoodPhotoScanSheet: View {
             let arguments = ProcessInfo.processInfo.arguments
             if let flag = arguments.firstIndex(of: "-SetlineScanImage"), arguments.indices.contains(flag + 1) {
                 photo = UIImage(contentsOfFile: arguments[flag + 1])
+                if let photo { youSaid(.photo(photo)) }
             }
             if let flag = arguments.firstIndex(of: "-SetlineScanText"), arguments.indices.contains(flag + 1) {
                 text = arguments[flag + 1]
+                youSaid(.you(text))
             }
             if photo != nil || !text.isEmpty { scan() }
             // `-SetlineScanChoose <answer id>` answers Tally's first question.
@@ -371,6 +391,7 @@ struct FoodPhotoScanSheet: View {
                     picking = nil
                     if let image {
                         photo = image
+                        youSaid(.photo(image))
                         SLSound.shutter()
                         scan()
                     }
@@ -380,105 +401,210 @@ struct FoodPhotoScanSheet: View {
         }
     }
 
-    // MARK: - Tally's card
+    /// "Dinner · Today", "Lunch · Tue 24 Nov": where the plate will go.
+    private var destination: String {
+        let calendar = Calendar.current
+        let day: String
+        if calendar.isDateInToday(date) {
+            day = "Today"
+        } else if calendar.isDateInYesterday(date) {
+            day = "Yesterday"
+        } else {
+            let format = DateFormatter()
+            format.locale = Locale(identifier: "en_GB")
+            format.dateFormat = "EEE d MMM"
+            day = format.string(from: date)
+        }
+        return "\(meal.label) · \(day)"
+    }
 
-    /// Tally, what Tally says, and — when Tally asks something — the answers
-    /// right under it, so question and answer are in one place.
-    private var tallyCard: some View {
-        VStack(alignment: .leading, spacing: SL.Space.s3) {
-            TallyGuide(line: tallyLine, mood: tallyMood, jumps: tallyJumps)
+    // MARK: - The conversation
+
+    /// What was said, then Tally now — and, when Tally asks something, the
+    /// answers right under it, so question and answer are in one place.
+    private var thread: some View {
+        let latestPhoto = said.last(where: { if case .photo = $0.kind { true } else { false } })?.id
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
+            ForEach(said) { entry in
+                Group {
+                    switch entry.kind {
+                    case .tally(let line):
+                        TallyEarlier(line: line)
+                    case .you(let line):
+                        YouBubble(text: line)
+                    case .photo(let image):
+                        PhotoBubble(image: image, scanning: phase == .reading && entry.id == latestPhoto)
+                    }
+                }
+                .id(entry.id)
+            }
+            .transition(.opacity.combined(with: .offset(y: 8)))
+
+            TallyGuide(line: tallyLine, mood: tallyMood, jumps: tallyJumps, working: phase == .reading || thinking)
                 .onTapGesture { tallyJumps += 1 }
+                .id("now")
             if case .results = phase, let question = chat?.question, !thinking {
                 chatChips(question)
-                    .padding(.leading, 64)
+                    .padding(.leading, TallyGuide.textInset)
                     .transition(.opacity)
             } else if case .results = phase, let open = openQuestion {
                 answerChips(open.question, for: open.food)
-                    .padding(.leading, 64)
+                    .padding(.leading, TallyGuide.textInset)
                     .transition(.opacity)
             }
-            // Telling Tally, right under what Tally says.
-            inputField
         }
-        .padding(SL.Space.s4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                .fill(SL.Surface.raised)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
-                .strokeBorder(SL.Surface.hairline, lineWidth: 1)
-        )
+        .animation(.snappy, value: said.count)
     }
 
-    // MARK: - Your plate
+    /// While Tally works, what the person just said stays in sight; once
+    /// Tally answers, what Tally says comes to the top.
+    private func follow(_ reader: ScrollViewProxy) {
+        let working = phase == .reading || thinking
+        if working, let last = said.last, case .you = last.kind {
+            withAnimation(.snappy) { reader.scrollTo(last.id, anchor: .top) }
+        } else if working || phase == .results {
+            withAnimation(.snappy) { reader.scrollTo("now", anchor: .top) }
+        }
+    }
 
-    /// The two ways in with a picture, as big quiet tiles.
-    private var captureTiles: some View {
-        HStack(spacing: SL.Space.s3) {
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                captureTile("Take a photo", symbol: "camera.fill") { picking = .camera }
+    /// Keeps what Tally says now in the conversation, then what the person
+    /// answered after it.
+    private func youSaid(_ kind: Said.Kind) {
+        let line = tallyLine
+        var kept = said
+        if case .tally(let last)? = kept.last?.kind, last == line {
+        } else {
+            kept.append(Said(kind: .tally(line)))
+        }
+        kept.append(Said(kind: kind))
+        said = kept
+    }
+
+    // MARK: - Before a scan
+
+    /// The ways in, before there is anything on the plate: a photo — the
+    /// camera first where there is one — or an idea to say.
+    private var startOptions: some View {
+        let hasCamera = UIImagePickerController.isSourceTypeAvailable(.camera)
+        return VStack(alignment: .leading, spacing: SL.Space.s4) {
+            HStack(spacing: SL.Space.s3) {
+                if hasCamera {
+                    snapTile(title: "Snap your plate", detail: "Or the package, or its label", symbol: "camera.fill") { picking = .camera }
+                    libraryTile
+                } else {
+                    snapTile(title: "Pick a photo", detail: "Your plate, a package or its label", symbol: "photo.on.rectangle") { picking = .photoLibrary }
+                }
             }
-            captureTile("From your photos", symbol: "photo.on.rectangle") { picking = .photoLibrary }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SL.Space.s2) {
+                    Text("Try")
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .padding(.trailing, 2)
+                    ForEach(Self.ideas, id: \.self) { idea in
+                        Button {
+                            text = idea
+                            send()
+                        } label: {
+                            Text("“\(idea)”")
+                                .font(.sl(SL.TypeSize.meta, SL.Weight.medium))
+                                .foregroundStyle(SL.Ink.primary)
+                                .padding(.horizontal, SL.Space.s3)
+                                .frame(minHeight: 36)
+                                .background(Capsule().fill(SL.Surface.raised))
+                                .overlay(Capsule().strokeBorder(SL.Surface.hairlineStrong, lineWidth: 1))
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(SLPressStyle(scale: 0.94, bounces: true))
+                        .accessibilityLabel("Tell Tally: \(idea)")
+                    }
+                }
+            }
+            .scrollClipDisabled()
+            Label("Tally reads it with Google's Gemini AI. Setline doesn't keep your photo.", systemImage: "sparkles")
+                .font(.sl(SL.TypeSize.micro, SL.Weight.regular))
+                .foregroundStyle(SL.Ink.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func captureTile(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+    /// The big way in: a viewfinder around the camera.
+    private func snapTile(title: String, detail: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: SL.Space.s2) {
-                Image(systemName: symbol)
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(SL.Signal.action)
-                    .frame(width: 48, height: 48)
-                    .background(Circle().fill(SL.Signal.actionTint))
-                Text(title)
-                    .slBody(SL.Weight.semibold)
-                    .foregroundStyle(SL.Ink.primary)
+            VStack(alignment: .leading, spacing: SL.Space.s3) {
+                ZStack {
+                    Viewfinder(corner: 12)
+                        .stroke(SL.Signal.action, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        .frame(width: 58, height: 58)
+                    Image(systemName: symbol)
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(SL.Signal.action)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
+                        .foregroundStyle(SL.Ink.primary)
+                    Text(detail)
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
-            .frame(maxWidth: .infinity, minHeight: 120)
-            .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
+            .padding(SL.Space.s4)
+            .frame(maxWidth: .infinity, minHeight: 168, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
+                    .fill(SL.Surface.raised)
+                    .overlay(alignment: .topTrailing) {
+                        // The light the viewfinder throws: one soft lime pool.
+                        Circle()
+                            .fill(SL.Signal.action.opacity(0.10))
+                            .frame(width: 180, height: 180)
+                            .blur(radius: 50)
+                            .offset(x: 50, y: -70)
+                            .allowsHitTesting(false)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
+            )
             .overlay(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).strokeBorder(SL.Surface.hairline, lineWidth: 1))
-            .contentShape(Rectangle())
+            .contentShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
         }
         .buttonStyle(SLPressStyle(scale: 0.97))
     }
 
-    /// The photo, small, once it has been read — with the way to take another.
-    private var photoStrip: some View {
-        HStack(spacing: SL.Space.s3) {
-            if let photo {
-                Image(uiImage: photo)
-                    .resizable()
-                    .aspectRatio(contentMode: .fill)
-                    .frame(width: 56, height: 56)
-                    .clipShape(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous))
+    private var libraryTile: some View {
+        Button { picking = .photoLibrary } label: {
+            VStack(alignment: .leading, spacing: SL.Space.s3) {
+                Image(systemName: "photo.on.rectangle")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                    .frame(width: 44, height: 44)
+                    .background(Circle().fill(SL.Surface.raised2))
+                Spacer(minLength: 0)
+                Text("From your photos")
+                    .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Text("Your photo")
-                .slBody(SL.Weight.semibold)
-                .foregroundStyle(SL.Ink.primary)
-            Spacer(minLength: 0)
-            Button {
-                picking = UIImagePickerController.isSourceTypeAvailable(.camera) ? .camera : .photoLibrary
-            } label: {
-                Label("Retake", systemImage: "arrow.counterclockwise")
-                    .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
-                    .foregroundStyle(SL.Ink.secondary)
-                    .padding(.horizontal, SL.Space.s3)
-                    .frame(minHeight: 34)
-                    .background(Capsule().fill(SL.Surface.raised2))
-            }
-            .buttonStyle(SLPressStyle(scale: 0.94))
+            .padding(SL.Space.s4)
+            .frame(width: 128, alignment: .leading)
+            .frame(minHeight: 168, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised))
+            .overlay(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).strokeBorder(SL.Surface.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
         }
+        .buttonStyle(SLPressStyle(scale: 0.97))
     }
 
     // MARK: - The dock
 
-    /// One place to tell Tally anything — before a scan, what you ate;
-    /// after it, what to add — and under it the one lime action.
+    /// Under the thumb: the one lime action, with what it adds, and under it
+    /// the one place to tell Tally anything — or show it another photo.
     private var dock: some View {
         let chosen = items.filter { !leftOut.contains($0.id) }
-        return Group {
+        let kcal = chosen.reduce(0) { $0 + $1.calories }
+        return VStack(spacing: SL.Space.s3) {
             if case .results = phase, !chosen.isEmpty, !typing {
                 Button {
                     let stamp = Int(Date().timeIntervalSince1970 * 1000)
@@ -486,17 +612,55 @@ struct FoodPhotoScanSheet: View {
                         item.entry(id: "food-\(stamp + offset)", on: date, meal: meal)
                     })
                 } label: {
-                    Text(chosen.count == 1 ? "Add to \(meal.spoken)" : "Add \(chosen.count) items to \(meal.spoken)")
+                    HStack(spacing: SL.Space.s2) {
+                        Text(chosen.count == 1 ? "Add to \(meal.spoken)" : "Add \(chosen.count) to \(meal.spoken)")
+                        Text("·").opacity(0.45)
+                        Text("\(app.display.whole(Decimal(kcal))) kcal")
+                            .monospacedDigit()
+                            .contentTransition(.numericText(value: kcal))
+                    }
                 }
                 .buttonStyle(SLPrimaryButtonStyle())
-                .padding(.horizontal, SL.Space.gutterSession)
-                .padding(.top, SL.Space.s2)
-                .padding(.bottom, SL.Space.s2)
-                .background(SL.Surface.ground)
-                .transition(.opacity)
+                .disabled(thinking)
+                .opacity(thinking ? 0.5 : 1)
+                .transition(.opacity.combined(with: .offset(y: 10)))
+            }
+            HStack(alignment: .bottom, spacing: SL.Space.s2) {
+                photoButton
+                inputField
             }
         }
+        .padding(.horizontal, SL.Space.gutterSession)
+        .padding(.top, SL.Space.s3)
+        .padding(.bottom, SL.Space.s2)
+        .background(SL.Surface.ground.overlay(alignment: .top) { SLHairline() })
         .animation(.snappy, value: typing)
+        .animation(.snappy, value: phase)
+        .animation(.easeInOut(duration: 0.2), value: thinking)
+    }
+
+    /// Another photo, any time: the camera or the library.
+    private var photoButton: some View {
+        let hasCamera = UIImagePickerController.isSourceTypeAvailable(.camera)
+        let glyph = Image(systemName: hasCamera ? "camera.fill" : "photo.on.rectangle")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(SL.Ink.primary)
+            .frame(width: SL.Space.hitMin, height: SL.Space.hitMin)
+            .background(Circle().fill(SL.Surface.raised2))
+            .overlay(Circle().strokeBorder(SL.Surface.hairlineStrong, lineWidth: 1))
+            .contentShape(Circle())
+        return Group {
+            if hasCamera {
+                Menu {
+                    Button("Take a photo", systemImage: "camera") { picking = .camera }
+                    Button("Choose from your photos", systemImage: "photo.on.rectangle") { picking = .photoLibrary }
+                } label: { glyph }
+            } else {
+                Button { picking = .photoLibrary } label: { glyph }
+                    .buttonStyle(SLPressStyle(scale: 0.9))
+            }
+        }
+        .accessibilityLabel(items.isEmpty ? "Show Tally a photo" : "Show Tally another photo")
     }
 
     /// The one place to tell Tally anything: what you ate, what to add, or
@@ -507,7 +671,7 @@ struct FoodPhotoScanSheet: View {
             : items.isEmpty ? "Tell Tally what you ate…" : "Add more: a coke, 2 eggs…"
         return HStack(alignment: .bottom, spacing: SL.Space.s2) {
             TextField("", text: $text, prompt: Text(prompt).foregroundColor(SL.Ink.tertiary), axis: .vertical)
-                .lineLimit(1...3)
+                .lineLimit(1...4)
                 .font(.sl(SL.TypeSize.body, SL.Weight.regular))
                 .foregroundStyle(SL.Ink.primary)
                 .tint(SL.Signal.action)
@@ -522,6 +686,8 @@ struct FoodPhotoScanSheet: View {
                     .foregroundStyle(canSend ? SL.Signal.onAction : SL.Ink.tertiary)
                     .frame(width: 32, height: 32)
                     .background(Circle().fill(canSend ? SL.Signal.action : SL.Surface.hairlineStrong))
+                    .scaleEffect(canSend ? 1 : 0.88)
+                    .animation(.spring(response: 0.3, dampingFraction: 0.6), value: canSend)
             }
             .buttonStyle(SLPressStyle(scale: 0.9))
             .disabled(!canSend)
@@ -529,88 +695,203 @@ struct FoodPhotoScanSheet: View {
             .padding(.bottom, 6)
             .accessibilityLabel("Send to Tally")
         }
-        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(SL.Surface.ground))
+        .frame(minHeight: SL.Space.hitMin)
+        .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(SL.Surface.raised))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
-            .strokeBorder(typing || replacing != nil ? SL.Signal.action.opacity(0.5) : SL.Surface.hairlineStrong, lineWidth: 1))
+            .strokeBorder(typing || replacing != nil ? SL.Signal.action.opacity(0.55) : SL.Surface.hairlineStrong, lineWidth: 1))
     }
 
     /// Before a scan, reads what was typed; after one, adds it to the plate.
     private func send() {
-        guard text.trimmingCharacters(in: .whitespaces).count >= 2 else { return }
+        let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard line.count >= 2 else { return }
+        youSaid(.you(line))
         if case .results = phase { scan(adding: true) } else { scan() }
     }
 
-    private var results: some View {
+    // MARK: - The plate
+
+    /// What is on the plate, the total first: kcal, how it splits, and what
+    /// it leaves of the day — then every food, its grams one tap away.
+    private var plate: some View {
+        let all = items.filter { !leftOut.contains($0.id) }
+        let shown = landed.map { Array(all.prefix($0)) } ?? all
+        let kcal = shown.reduce(0) { $0 + $1.calories }
+        let protein = shown.reduce(0) { $0 + $1.protein }
+        let carbs = shown.reduce(0) { $0 + $1.carbs }
+        let fat = shown.reduce(0) { $0 + $1.fat }
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
         VStack(alignment: .leading, spacing: SL.Space.s2) {
-            Text("ON YOUR PLATE")
-                .font(.sl(SL.TypeSize.micro, SL.Weight.bold))
-                .tracking(1)
-                .foregroundStyle(SL.Ink.secondary)
-            VStack(spacing: 0) {
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                    resultRow(index: index, item: item)
-                        .overlay(alignment: .top) { if index > 0 { SLHairline() } }
+            VStack(alignment: .leading, spacing: SL.Space.s3) {
+                HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                    Text("Your plate")
+                        .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
+                        .foregroundStyle(SL.Ink.primary)
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer(minLength: 0)
+                    Text(app.display.whole(Decimal(kcal)))
+                        .font(.sl(SL.TypeSize.display, SL.Weight.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(SL.Ink.primary)
+                        .contentTransition(.numericText(value: kcal))
+                    Text("kcal")
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                }
+                MacroSplit(protein: protein, carbs: carbs, fat: fat)
+                if let fit = dayFit(adding: kcal) {
+                    DayFit(eaten: fit.eaten, adding: kcal, target: fit.target, line: fit.line, over: fit.over)
                 }
             }
-            .background(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous).fill(SL.Surface.raised))
-            let chosen = items.filter { !leftOut.contains($0.id) }
-            MacroLine(calories: chosen.reduce(0) { $0 + $1.calories },
-                      protein: chosen.reduce(0) { $0 + $1.protein },
-                      carbs: chosen.reduce(0) { $0 + $1.carbs },
-                      fat: chosen.reduce(0) { $0 + $1.fat })
-                .padding(.top, SL.Space.s2)
+            .padding(SL.Space.s4)
+
+            VStack(spacing: 0) {
+                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                    if landed.map({ index < $0 }) ?? true {
+                        plateRow(index: index, item: item)
+                            .overlay(alignment: .top) { SLHairline() }
+                            .transition(.asymmetric(
+                                insertion: .opacity.combined(with: .offset(y: -10)).combined(with: .scale(scale: 0.96, anchor: .top)),
+                                removal: .opacity))
+                    }
+                }
+            }
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.bottom, SL.Space.s2)
+        }
+        .background(
+            RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous)
+                .fill(SL.Surface.raised)
+        )
+        .overlay(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).strokeBorder(SL.Surface.hairline, lineWidth: 1))
+        .opacity(thinking ? 0.45 : 1)
+        .allowsHitTesting(!thinking)
+        .animation(.easeInOut(duration: 0.25), value: thinking)
+        .sensoryFeedback(.impact(weight: .light), trigger: landed ?? -1)
             Text(chat != nil ? "Estimated by Tally from what it sees. Weighing beats guessing."
                  : "Usual portions and standard values. Weighing beats guessing.")
                 .slMeta()
                 .foregroundStyle(SL.Ink.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, SL.Space.s1)
         }
     }
 
-    private func resultRow(index: Int, item: ScannedFood) -> some View {
-        let included = !leftOut.contains(item.id)
+    /// Where the day stands once this plate is added, against the target.
+    private func dayFit(adding kcal: Double) -> (eaten: Double, target: Double, line: String, over: Bool)? {
+        let day = app.nutrition(on: date)
+        guard day.hasTarget, let target = day.targets.map({ Double($0.calories) }), target > 0 else { return nil }
+        let left = target - day.calories - kcal
+        let when = Calendar.current.isDateInToday(date) ? "today" : "that day"
+        let goal = app.display.whole(Decimal(target))
+        let line = left >= 0
+            ? "Leaves \(app.display.whole(Decimal(left))) of your \(goal) kcal \(when)"
+            : "Puts you \(app.display.whole(Decimal(-left))) kcal over your \(goal) \(when)"
+        return (day.calories, target, line, left < 0)
+    }
+
+    private func plateRow(index: Int, item: ScannedFood) -> some View {
         let isAdded = addedIDs.contains(item.id)
-        return VStack(alignment: .leading, spacing: SL.Space.s2) {
-            HStack(spacing: SL.Space.s3) {
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(item.name)
-                        .slBody(SL.Weight.semibold)
-                        .foregroundStyle(included ? SL.Ink.primary : SL.Ink.tertiary)
-                    Text("\(app.display.whole(Decimal(item.calories))) kcal · \(app.display.whole(Decimal(item.protein))) g protein")
-                        .slMeta()
-                        .slNumerals()
-                        .foregroundStyle(SL.Ink.secondary)
+        let open = editing == item.id
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
+            Button {
+                withAnimation(.snappy) { editing = open ? nil : item.id }
+            } label: {
+                HStack(alignment: .center, spacing: SL.Space.s3) {
+                    if isAdded {
+                        Image(systemName: "arrow.turn.down.right")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(SL.Ink.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.name)
+                            .slBody(SL.Weight.semibold)
+                            .foregroundStyle(SL.Ink.primary)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 6) {
+                            Text("\(app.display.whole(Decimal(item.calories))) kcal · \(app.display.whole(Decimal(item.protein))) g protein")
+                                .slMeta()
+                                .slNumerals()
+                                .foregroundStyle(SL.Ink.secondary)
+                                .contentTransition(.numericText(value: item.calories))
+                            confidence(item.confidence)
+                        }
+                    }
+                    Spacer(minLength: SL.Space.s2)
+                    Group {
+                        if open {
+                            Image(systemName: "chevron.up")
+                                .font(.system(size: 13, weight: .bold))
+                                .frame(width: 22)
+                        } else {
+                            Text("\(Int(item.grams.rounded())) g")
+                                .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
+                                .monospacedDigit()
+                                .contentTransition(.numericText(value: item.grams))
+                        }
+                    }
+                        .foregroundStyle(open ? SL.Signal.action : SL.Ink.primary)
+                        .padding(.horizontal, SL.Space.s3)
+                        .frame(minHeight: 34)
+                        .background(Capsule().fill(open ? SL.Signal.actionTint : SL.Surface.raised2))
+                        .overlay(Capsule().strokeBorder(open ? SL.Signal.action.opacity(0.5) : SL.Surface.hairlineStrong, lineWidth: 1))
                 }
-                Spacer(minLength: SL.Space.s2)
-                confidence(item.confidence)
-                Button { withAnimation(.snappy) { remove(item.id) } } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(SL.Ink.secondary)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(SL.Surface.raised2))
-                        .frame(width: SL.Space.hitMin, height: SL.Space.hitMin)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(SLPressStyle(scale: 0.9))
-                .padding(.trailing, -SL.Space.s2)
-                .accessibilityLabel("Remove \(item.name)")
+                .contentShape(Rectangle())
             }
-            if included {
+            .buttonStyle(SLPressStyle(scale: 0.985))
+            .accessibilityLabel("\(item.name), \(Int(item.grams.rounded())) grams, \(app.display.whole(Decimal(item.calories))) kcal")
+            .accessibilityHint(open ? "Hides the amount" : "Changes the amount")
+
+            if open {
                 HStack(spacing: SL.Space.s2) {
                     GramsStepper(grams: Binding(
-                        get: { items[index].grams },
-                        set: { items[index] = items[index].scaled(to: $0) }
+                        get: { items.indices.contains(index) ? items[index].grams : item.grams },
+                        set: { if items.indices.contains(index) { items[index] = items[index].scaled(to: $0) } }
                     ), serving: nil, compact: true)
-                    Spacer(minLength: 0)
                     if let others = alternatives[item.id], !others.isEmpty {
                         otherMatch(others, for: item, at: index)
                     }
+                    Button {
+                        withAnimation(.snappy) {
+                            editing = nil
+                            remove(item.id)
+                        }
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(SL.Ink.secondary)
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(SL.Surface.raised2))
+                            .frame(width: SL.Space.hitMin, height: SL.Space.hitMin)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(SLPressStyle(scale: 0.9))
+                    .accessibilityLabel("Remove \(item.name)")
                 }
+                .transition(.opacity.combined(with: .offset(y: -6)))
             }
         }
-        .padding(SL.Space.s3)
-        .padding(.leading, isAdded ? SL.Space.s6 : 0)
-        .background(isAdded ? SL.Signal.actionTint.opacity(0.35) : Color.clear)
+        .padding(.vertical, SL.Space.s3)
+    }
+
+    /// A fresh plate lands one food at a time, the total counting up.
+    private func land() {
+        editing = items.count == 1 ? items.first?.id : nil
+        guard !reduceMotion, !items.isEmpty else {
+            landed = nil
+            return
+        }
+        landed = 0
+        let count = items.count
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            for step in 1...count {
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.74)) { landed = step }
+                try? await Task.sleep(for: .milliseconds(110))
+            }
+            landed = nil
+        }
     }
 
     // MARK: - Tally
@@ -731,8 +1012,7 @@ struct FoodPhotoScanSheet: View {
     private func answerChips(_ question: MealRecognition.Question, for item: ScannedFood) -> some View {
         let chosen = answered[item.id] ?? []
         let anyChosen = !chosen.intersection(question.answers.map(\.id)).isEmpty
-        return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+        return SLFlow(spacing: 6) {
                 ForEach(question.answers) { answer in
                     let on = chosen.contains(answer.id) || (answer.id == "else" && replacing == item.id)
                     Button { choose(answer, of: question, for: item) } label: {
@@ -767,12 +1047,14 @@ struct FoodPhotoScanSheet: View {
                 }
                 .buttonStyle(SLPressStyle(scale: 0.92))
                 }
-            }
         }
         .sensoryFeedback(.selection, trigger: chosen)
     }
 
     private func choose(_ answer: MealRecognition.Question.Answer, of question: MealRecognition.Question, for item: ScannedFood) {
+        // A one-answer question is answered in the conversation; the toppings
+        // are ticked on and off in place.
+        if question.kind != .adds { youSaid(.you(answer.label)) }
         var chosen = answered[item.id] ?? []
         switch question.kind {
         case .identity:
@@ -877,12 +1159,13 @@ struct FoodPhotoScanSheet: View {
         case .medium: ("Likely", SL.Ink.secondary)
         case .low: ("Guess", SL.Signal.attention)
         }
-        return Text(text)
-            .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
-            .foregroundStyle(ink)
-            .padding(.horizontal, SL.Space.s2)
-            .padding(.vertical, 3)
-            .background(Capsule().fill(ink.opacity(0.14)))
+        return HStack(spacing: 4) {
+            Circle().fill(ink).frame(width: 5, height: 5)
+            Text(text)
+                .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                .foregroundStyle(ink)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     /// Reads the photo and what was typed. `adding` keeps the plate as it is
@@ -896,7 +1179,8 @@ struct FoodPhotoScanSheet: View {
         }
         let image = adding ? nil : photo
         let line = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if adding { text = "" }
+        // What was typed is in the conversation now; the field is free again.
+        text = ""
         Task {
             if await askTally(line: line, image: image, adding: adding) { return }
             var found: [ScannedFood] = []
@@ -989,12 +1273,12 @@ struct FoodPhotoScanSheet: View {
             closed = []
             lastAnswer = nil
             lastAdded = []
-            if !line.isEmpty { text = "" }
             if found.isEmpty {
                 phase = .empty
             } else {
                 SLSound.pop.play()
                 tallyJumps += 1
+                land()
                 phase = .results
             }
         }
@@ -1024,7 +1308,6 @@ struct FoodPhotoScanSheet: View {
         if !line.isEmpty, answer == nil { turns.append(.user(line)) }
         turns.append(.tally(reply.say))
         chat = TallyChat(say: reply.say, question: reply.question, turns: turns)
-        if adding { text = "" }
         withAnimation(.snappy) {
             items = reply.items
             alternatives = [:]
@@ -1037,12 +1320,12 @@ struct FoodPhotoScanSheet: View {
             lastAdded = []
             replacing = nil
         }
-        if !line.isEmpty, !adding { text = "" }
         if reply.items.isEmpty && !following {
             phase = .empty
         } else {
             SLSound.pop.play()
             tallyJumps += 1
+            if !following { land() }
             phase = .results
         }
         return true
@@ -1054,12 +1337,12 @@ struct FoodPhotoScanSheet: View {
             chat?.question = nil
             return
         }
+        youSaid(.you(option))
         Task { _ = await askTally(line: "", image: nil, adding: false, answer: option) }
     }
 
     private func chatChips(_ question: FoodScanAnswer.Question) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+        SLFlow(spacing: 6) {
                 ForEach(question.options, id: \.self) { option in
                     Button { answerTally(option) } label: {
                         Text(option)
@@ -1083,7 +1366,6 @@ struct FoodPhotoScanSheet: View {
                         .contentShape(Capsule())
                 }
                 .buttonStyle(SLPressStyle(scale: 0.92))
-            }
         }
     }
 
@@ -1314,6 +1596,11 @@ private struct TallyGuide: View {
     let line: String
     let mood: TallyMascot.Mood
     let jumps: Int
+    var working = false
+
+    /// Where Tally's words start: past the mascot, so every line Tally said
+    /// sits in one column.
+    static let textInset: CGFloat = 52 + SL.Space.s3
 
     var body: some View {
         // Tally sits at the top and never moves with the bubble: its bars
@@ -1324,35 +1611,272 @@ private struct TallyGuide: View {
                 .fixedSize()
                 .frame(width: 52, height: 56, alignment: .bottomLeading)
                 .accessibilityHidden(true)
-            Text(line)
-                .slBody(SL.Weight.medium)
-                .foregroundStyle(SL.Ink.primary)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentTransition(.opacity)
-                .padding(.horizontal, SL.Space.s4)
-                .padding(.vertical, SL.Space.s3)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    BubbleShape()
-                        .fill(SL.Surface.raised2)
-                )
-                .overlay(BubbleShape().stroke(SL.Surface.hairlineStrong, lineWidth: 1))
-                .animation(.easeOut(duration: SL.Motion.base), value: line)
-                .accessibilityLabel("Tally says: \(line)")
+            HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                if working {
+                    TypingDots()
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                }
+                Text(line)
+                    .font(.sl(SL.TypeSize.lead, SL.Weight.medium))
+                    .foregroundStyle(working ? SL.Ink.secondary : SL.Ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .contentTransition(.opacity)
+            }
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.vertical, SL.Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(BubbleShape().fill(SL.Surface.raised2))
+            .overlay(BubbleShape().stroke(SL.Surface.hairlineStrong, lineWidth: 1))
+            .animation(.easeOut(duration: SL.Motion.base), value: line)
+            .animation(.easeOut(duration: SL.Motion.base), value: working)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(working ? "Tally is reading. \(line)" : "Tally says: \(line)")
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// A rounded bubble with a small tail on the left, toward Tally.
-    private struct BubbleShape: Shape {
+    struct BubbleShape: Shape {
         func path(in rect: CGRect) -> Path {
-            var path = Path(roundedRect: rect, cornerRadius: 16, style: .continuous)
+            var path = Path(roundedRect: rect, cornerRadius: 18, style: .continuous)
             path.move(to: CGPoint(x: rect.minX + 2, y: rect.minY + 16))
             path.addLine(to: CGPoint(x: rect.minX - 8, y: rect.minY + 28))
             path.addLine(to: CGPoint(x: rect.minX + 2, y: rect.minY + 32))
             path.closeSubpath()
             return path
         }
+    }
+}
+
+/// Three dots that rise one after another while Tally reads.
+private struct TypingDots: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: reduceMotion)) { timeline in
+            let t = timeline.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { dot in
+                    let phase = reduceMotion ? 0 : max(0, sin((t * 2 * .pi / 1.1) - Double(dot) * 0.9))
+                    Circle()
+                        .fill(SL.Signal.action)
+                        .frame(width: 6, height: 6)
+                        .opacity(0.35 + 0.65 * phase)
+                        .offset(y: -3 * phase)
+                }
+            }
+        }
+        .frame(height: 10)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Something Tally said earlier, quieter than what Tally says now.
+private struct TallyEarlier: View {
+    let line: String
+
+    var body: some View {
+        Text(line)
+            .slBody()
+            .foregroundStyle(SL.Ink.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.vertical, 10)
+            .background(
+                UnevenRoundedRectangle(topLeadingRadius: 6, bottomLeadingRadius: 18, bottomTrailingRadius: 18,
+                                       topTrailingRadius: 18, style: .continuous)
+                    .fill(SL.Surface.raised)
+            )
+            .padding(.leading, TallyGuide.textInset)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("Tally said: \(line)")
+    }
+}
+
+/// What the person told Tally, on their side.
+private struct YouBubble: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .slBody(SL.Weight.medium)
+            .foregroundStyle(SL.Ink.primary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.vertical, 10)
+            .background(
+                UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6,
+                                       topTrailingRadius: 18, style: .continuous)
+                    .fill(SL.Signal.actionTint)
+            )
+            .overlay(
+                UnevenRoundedRectangle(topLeadingRadius: 18, bottomLeadingRadius: 18, bottomTrailingRadius: 6,
+                                       topTrailingRadius: 18, style: .continuous)
+                    .strokeBorder(SL.Signal.action.opacity(0.22), lineWidth: 1)
+            )
+            .padding(.leading, TallyGuide.textInset)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel("You said: \(text)")
+    }
+}
+
+/// The photo the person showed Tally; while Tally reads it, a lime line
+/// sweeps down it, the way a scanner reads a page.
+private struct PhotoBubble: View {
+    let image: UIImage
+    let scanning: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let side: CGFloat = 196
+    private var shape: UnevenRoundedRectangle {
+        UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, bottomTrailingRadius: 6,
+                               topTrailingRadius: 20, style: .continuous)
+    }
+
+    var body: some View {
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(contentMode: .fill)
+            .frame(width: Self.side, height: Self.side)
+            .overlay {
+                if scanning {
+                    ZStack {
+                        Color.black.opacity(0.18)
+                        if !reduceMotion {
+                            TimelineView(.animation) { timeline in
+                                let t = timeline.date.timeIntervalSinceReferenceDate
+                                let progress = (t.truncatingRemainder(dividingBy: 1.8)) / 1.8
+                                let eased = 0.5 - cos(progress * .pi) / 2
+                                let y = -40 + (Self.side + 40) * eased
+                                VStack(spacing: 0) {
+                                    LinearGradient(colors: [SL.Signal.action.opacity(0), SL.Signal.action.opacity(0.32)],
+                                                   startPoint: .top, endPoint: .bottom)
+                                        .frame(height: 40)
+                                    Rectangle()
+                                        .fill(SL.Signal.action)
+                                        .frame(height: 2)
+                                        .shadow(color: SL.Signal.action.opacity(0.8), radius: 6)
+                                }
+                                .offset(y: y - Self.side / 2)
+                                .blendMode(.plusLighter)
+                            }
+                        }
+                    }
+                    .transition(.opacity)
+                }
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(scanning ? SL.Signal.action.opacity(0.6) : SL.Surface.hairlineStrong, lineWidth: 1))
+            .animation(.easeOut(duration: SL.Motion.slow), value: scanning)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .accessibilityLabel(scanning ? "Your photo, being read" : "Your photo")
+    }
+}
+
+/// Four corner marks of a camera viewfinder.
+private struct Viewfinder: Shape {
+    var corner: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let c = corner
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY + c))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.minX + c, y: rect.minY))
+        path.move(to: CGPoint(x: rect.maxX - c, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY + c))
+        path.move(to: CGPoint(x: rect.maxX, y: rect.maxY - c))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.maxX - c, y: rect.maxY))
+        path.move(to: CGPoint(x: rect.minX + c, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY - c))
+        return path
+    }
+}
+
+/// How the plate's kcal split: protein, carbs and fat as one bar in three
+/// strengths of lime — as on the Nutrition page — with the grams under it.
+private struct MacroSplit: View {
+    let protein: Double
+    let carbs: Double
+    let fat: Double
+
+    private var parts: [(label: String, grams: Double, kcal: Double, strength: Double)] {
+        [("protein", protein, protein * 4, 1), ("carbs", carbs, carbs * 4, 0.6), ("fat", fat, fat * 9, 0.38)]
+    }
+
+    var body: some View {
+        let total = max(parts.reduce(0) { $0 + $1.kcal }, 1)
+        VStack(alignment: .leading, spacing: SL.Space.s2) {
+            GeometryReader { space in
+                let gaps = CGFloat(parts.filter { $0.kcal > 0 }.count - 1) * 3
+                HStack(spacing: 3) {
+                    ForEach(parts, id: \.label) { part in
+                        if part.kcal > 0 {
+                            Capsule()
+                                .fill(SL.Signal.action.opacity(part.strength))
+                                .frame(width: max(4, (space.size.width - max(gaps, 0)) * part.kcal / total))
+                        }
+                    }
+                }
+            }
+            .frame(height: 6)
+            .background(Capsule().fill(SL.Surface.raised2))
+            HStack(spacing: SL.Space.s4) {
+                ForEach(parts, id: \.label) { part in
+                    HStack(spacing: 6) {
+                        Circle().fill(SL.Signal.action.opacity(part.strength)).frame(width: 6, height: 6)
+                        Text("\(Int(part.grams.rounded())) g")
+                            .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(SL.Ink.primary)
+                            .contentTransition(.numericText(value: part.grams))
+                        Text(part.label)
+                            .slMeta()
+                            .foregroundStyle(SL.Ink.secondary)
+                    }
+                }
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(Int(protein.rounded())) grams protein, \(Int(carbs.rounded())) carbs, \(Int(fat.rounded())) fat")
+    }
+}
+
+/// The day with this plate on it: what was eaten, what this adds, against
+/// the target — amber when it goes over.
+private struct DayFit: View {
+    let eaten: Double
+    let adding: Double
+    let target: Double
+    let line: String
+    let over: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            GeometryReader { space in
+                let width = space.size.width
+                let before = min(1, eaten / target) * width
+                let now = max(0, min(1, (eaten + adding) / target) * width - before)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(SL.Surface.raised2)
+                    Capsule().fill(SL.Ink.secondary.opacity(0.5)).frame(width: before)
+                    Capsule().fill(over ? SL.Signal.attention : SL.Signal.action)
+                        .frame(width: now)
+                        .offset(x: before)
+                }
+            }
+            .frame(height: 4)
+            Text(line)
+                .slMeta()
+                .foregroundStyle(over ? SL.Signal.attention : SL.Ink.secondary)
+                .contentTransition(.numericText())
+        }
+        .padding(.top, SL.Space.s1)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line)
     }
 }
 

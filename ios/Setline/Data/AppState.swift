@@ -1010,7 +1010,10 @@ final class AppState {
         if let flag = arguments.firstIndex(of: "-SetlineFakeMealScan"), arguments.indices.contains(flag + 1),
            let data = arguments[flag + 1].data(using: .utf8),
            let answer = try? JSONDecoder().decode(FoodScanAnswer.self, from: data) {
-            try? await Task.sleep(for: .seconds(1))
+            // `-SetlineFakeMealScanDelay 6` keeps Tally reading longer.
+            let delay = arguments.firstIndex(of: "-SetlineFakeMealScanDelay")
+                .flatMap { arguments.indices.contains($0 + 1) ? Double(arguments[$0 + 1]) : nil } ?? 1
+            try? await Task.sleep(for: .seconds(delay))
             return .answer(answer)
         }
         #endif

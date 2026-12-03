@@ -13,8 +13,9 @@ import { SL, slFont, slNumerals } from "../../design/tokens";
 import { HStack, Menu, Pressable, ScrollView, Spacer, Text, VStack, type Binding } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
 import { SLOutlineButton, SLPrimaryButton, SLQuietButton, colorOpacity } from "../../design/SetlineTokens";
-import { DashedBorder, PressButton } from "../../design/support";
+import { DashedBorder, PressButton, useReduceMotion } from "../../design/support";
 import { SLSound } from "../../design/SLSound";
+import { SLFlow } from "../../design/components/SLFlow";
 import { SLFoodPhoto } from "../../design/components/SLFoodPhoto";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLHairline, slBody, slLead, slMeta, slTitle } from "../../design/components/SLText";
@@ -35,6 +36,7 @@ import { Meal, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { PackageLabel, PackageLabel_Nutrition, type PackageLabel_Observation, type PackageLabel_Reading } from "../../core/Nutrition/PackageLabel";
 import { charCount, prefixChars, trimmingWhitespaces, trimmingWhitespacesAndNewlines } from "../../core/Support/nutrition";
 import { rounded } from "../../core/Support/swift";
+import { addDays, formatEnUS, isSameDay } from "../../core/Support/calendar";
 import { TallyMascot, type TallyMascot_Mood } from "../Training/TallyMascot";
 
 // MARK: - Browser capabilities
@@ -450,7 +452,24 @@ interface ScanState {
   thinking: boolean;
   leftOut: Set<string>;
   typing: boolean;
+  /** The conversation so far, oldest first; what Tally says now is drawn after it, live. */
+  said: Said[];
+  /** The row whose grams are open; one at a time. */
+  editing?: string;
+  /** A fresh plate is landing, one food at a time. */
+  landing: boolean;
+  /** Every photo shown, to let go of when the sheet closes. */
+  urls: string[];
 }
+
+/** One thing said in the conversation: by Tally, by you, or a photo (its URL). */
+interface Said {
+  id: string;
+  kind: "tally" | "you" | "photo";
+  text: string;
+}
+
+let saidCount = 0;
 
 /** "rice, fries and mayo" */
 function list(names: string[]): string {
@@ -496,16 +515,44 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     thinking: false,
     leftOut: new Set(),
     typing: false,
+    said: [],
+    landing: false,
+    urls: [],
   });
   const s = ref.current;
+  const reduceMotion = useReduceMotion();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const nowRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
   const libraryInput = useRef<HTMLInputElement>(null);
 
-  // The photo's URL is let go of when the sheet closes.
+  // The photos' URLs are let go of when the sheet closes.
   useEffect(() => () => {
-    if (ref.current.photo) URL.revokeObjectURL(ref.current.photo.url);
+    for (const url of ref.current.urls) URL.revokeObjectURL(url);
   }, []);
+
+  // While Tally works, what the person just said stays in sight; once Tally answers, what Tally says comes to the top.
+  const saidLength = s.said.length;
+  const showing = s.phase;
+  const working = s.phase === "reading" || s.thinking;
+  const lastSaid = s.said[s.said.length - 1];
+  const follow = working && lastSaid?.kind === "you" ? lastSaid.id : working || showing === "results" ? "now" : undefined;
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (!box || follow === undefined) return;
+    const target = follow === "now" ? nowRef.current : box.querySelector<HTMLElement>(`[data-said="${follow}"]`);
+    if (!target) return;
+    const top = target.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop - SL.Space.s2;
+    box.scrollTo({ top: Math.max(0, top), behavior: reduceMotion ? "auto" : "smooth" });
+  }, [saidLength, showing, follow, reduceMotion]);
+
+  /** "Dinner · Today", "Lunch · Tue 24 Nov": where the plate will go. */
+  const destination = (() => {
+    const today = new Date();
+    const day = isSameDay(date, today) ? "Today" : isSameDay(date, addDays(today, -1)) ? "Yesterday" : formatEnUS(date, "EEE d MMM");
+    return `${Meal.label(meal)} · ${day}`;
+  })();
 
   const setTyping = (on: boolean) => {
     s.typing = on;
@@ -619,9 +666,34 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     }
   };
 
+  /** Keeps what Tally says now in the conversation, then what the person answered after it. */
+  const youSaid = (kind: Said["kind"], text: string) => {
+    const line = tallyLine();
+    const last = s.said[s.said.length - 1];
+    const kept = [...s.said];
+    const id = () => `said-${Date.now().toString(36)}-${++saidCount}`;
+    if (!(last && last.kind === "tally" && last.text === line)) kept.push({ id: id(), kind: "tally", text: line });
+    kept.push({ id: id(), kind, text });
+    s.said = kept;
+  };
+
+  /** A fresh plate lands one food at a time, the total counting up; a single food opens its grams. */
+  const land = () => {
+    s.editing = s.items.length === 1 ? s.items[0]?.id : undefined;
+    s.landing = !reduceMotion && s.items.length > 0;
+    if (s.landing) {
+      const count = s.items.length;
+      window.setTimeout(() => {
+        ref.current.landing = false;
+      }, 260 + count * 110 + 500);
+    }
+  };
+
   // MARK: - Tally's answers
 
   const choose = (answer: MealRecognition_Question_Answer, question: MealRecognition_Question, item: ScannedFood) => {
+    // A one-answer question is answered in the conversation; the toppings are ticked on and off in place.
+    if (question.kind !== "adds") youSaid("you", answer.label);
     const chosen = new Set(s.answered.get(item.id) ?? []);
     switch (question.kind) {
       case "identity": {
@@ -728,6 +800,7 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
   /** Before a scan, reads what was typed; after one, adds it to the plate. */
   const send = () => {
     if (charCount(trimmingWhitespaces(s.text)) < 2) return;
+    youSaid("you", trimmingWhitespacesAndNewlines(s.text));
     if (s.phase === "results") scan(true);
     else scan();
   };
@@ -765,7 +838,6 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     if (line !== "" && answer === undefined) turns.push(FoodScanRequest_Turn.user(line));
     turns.push(FoodScanRequest_Turn.tally(reply.say));
     s.chat = { say: reply.say, question: reply.question, turns };
-    if (adding) s.text = "";
     s.items = reply.items;
     s.alternatives = new Map();
     s.fromPhoto = new Set();
@@ -776,13 +848,13 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     s.lastAnswer = undefined;
     s.lastAdded = [];
     s.replacing = undefined;
-    if (line !== "" && !adding) s.text = "";
     if (reply.items.length === 0 && !following) {
       s.phase = "empty";
     } else {
       SLSound.play("pop");
       s.tallyJumps += 1;
       s.phase = "results";
+      if (!following) land();
     }
     bump();
     return true;
@@ -795,6 +867,7 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
       bump();
       return;
     }
+    youSaid("you", option);
     void askTally("", undefined, false, option);
   };
 
@@ -833,7 +906,8 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     }
     const image = adding ? undefined : s.photo?.file;
     const line = trimmingWhitespacesAndNewlines(s.text);
-    if (adding) s.text = "";
+    // What was typed is in the conversation now; the field is free again.
+    s.text = "";
     bump();
     void (async () => {
       if (await askTally(line, image, adding)) return;
@@ -936,13 +1010,13 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
       s.closed = new Set();
       s.lastAnswer = undefined;
       s.lastAdded = [];
-      if (line !== "") s.text = "";
       if (found.length === 0) {
         s.phase = "empty";
       } else {
         SLSound.play("pop");
         s.tallyJumps += 1;
         s.phase = "results";
+        land();
       }
       bump();
     })();
@@ -956,13 +1030,16 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
 
   const picked = (file: File | undefined) => {
     if (!file) return;
-    if (s.photo) URL.revokeObjectURL(s.photo.url);
     s.photo = { file, url: URL.createObjectURL(file) };
+    s.urls.push(s.photo.url);
+    youSaid("photo", s.photo.url);
     SLSound.shutter();
     scan();
   };
 
   // MARK: - Pieces
+
+  const hasCamera = cameraAvailable();
 
   const chipStyle = (on: boolean): CSSProperties => ({
     ...slFont(SL.TypeSize.meta, SL.Weight.semibold),
@@ -991,12 +1068,12 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     const chosen = s.answered.get(item.id) ?? new Set<string>();
     const anyChosen = question.answers.some((a) => chosen.has(a.id));
     return (
-      <ScrollView axis="horizontal" style={{ marginLeft: 64, alignSelf: "stretch" }}>
-        <HStack spacing={6} style={{ width: "max-content" }}>
+      <div style={{ alignSelf: "stretch", paddingLeft: TALLY_INSET, animation: "sl-tally-in 0.22s ease-out both" }}>
+        <SLFlow spacing={6}>
           {question.answers.map((answer) => {
             const on = chosen.has(answer.id) || (answer.id === "else" && s.replacing === item.id);
             return (
-              <SLPress key={answer.id} scale={0.92} bounces onPress={() => choose(answer, question, item)} style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}>
+              <SLPress key={answer.id} scale={0.92} bounces aria-pressed={on} onPress={() => choose(answer, question, item)} style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}>
                 <span style={chipStyle(on)}>
                   {on && <SFSymbol name="checkmark" size={11} weight={700} color={SL.Signal.onAction} />}
                   {answer.label}
@@ -1017,14 +1094,14 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
               {quietChip(anyChosen ? "Done" : "Skip", anyChosen, anyChosen ? SL.Signal.action : SL.Ink.secondary, anyChosen ? colorOpacity(SL.Signal.action, 0.6) : SL.Surface.hairlineStrong)}
             </SLPress>
           )}
-        </HStack>
-      </ScrollView>
+        </SLFlow>
+      </div>
     );
   };
 
   const chatChips = (question: FoodScanAnswer_Question) => (
-    <ScrollView axis="horizontal" style={{ marginLeft: 64, alignSelf: "stretch" }}>
-      <HStack spacing={6} style={{ width: "max-content" }}>
+    <div style={{ alignSelf: "stretch", paddingLeft: TALLY_INSET, animation: "sl-tally-in 0.22s ease-out both" }}>
+      <SLFlow spacing={6}>
         {question.options.map((option) => (
           <SLPress key={option} scale={0.92} bounces onPress={() => answerTally(option)} style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}>
             <span style={chipStyle(false)}>{option}</span>
@@ -1033,8 +1110,160 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
         <SLPress scale={0.92} onPress={() => answerTally(undefined)} style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}>
           {quietChip("Skip", false, SL.Ink.secondary, SL.Surface.hairlineStrong)}
         </SLPress>
+      </SLFlow>
+    </div>
+  );
+
+  // MARK: - The conversation
+
+  /** What was said, then Tally now — and, when Tally asks something, the answers right under it. */
+  const thread = (() => {
+    const latestPhoto = [...s.said].reverse().find((entry) => entry.kind === "photo")?.id;
+    const open = s.phase === "results" ? openQuestion() : undefined;
+    return (
+      <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
+        {s.said.map((entry) => (
+          <div key={entry.id} data-said={entry.id} style={{ alignSelf: "stretch", animation: "sl-tally-in 0.28s ease-out both" }}>
+            {entry.kind === "tally" ? (
+              <TallyEarlier line={entry.text} />
+            ) : entry.kind === "you" ? (
+              <YouBubble text={entry.text} />
+            ) : (
+              <PhotoBubble url={entry.text} scanning={s.phase === "reading" && entry.id === latestPhoto} still={reduceMotion} />
+            )}
+          </div>
+        ))}
+        <div ref={nowRef} style={{ alignSelf: "stretch" }}>
+          <TallyGuide
+            line={tallyLine()}
+            mood={tallyMood()}
+            jumps={s.tallyJumps}
+            working={s.phase === "reading" || s.thinking}
+            still={reduceMotion}
+            onTap={() => {
+              s.tallyJumps += 1;
+              bump();
+            }}
+          />
+        </div>
+        {s.phase === "results" && s.chat?.question && !s.thinking
+          ? chatChips(s.chat.question)
+          : s.phase === "results" && open
+            ? answerChips(open.question, open.food)
+            : null}
+      </VStack>
+    );
+  })();
+
+  // MARK: - Before a scan
+
+  /** The big way in: a viewfinder around the camera, and the light it throws. */
+  const snapTile = (title: string, detail: string, symbol: string, action: () => void) => (
+    <SLPress scale={0.97} onPress={action} style={{ flex: "1 1 0", minWidth: 0, borderRadius: SL.Radius.xl }}>
+      <div
+        style={{
+          position: "relative",
+          overflow: "hidden",
+          isolation: "isolate",
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "space-between",
+          gap: SL.Space.s3,
+          minHeight: 168,
+          padding: SL.Space.s4,
+          textAlign: "left",
+          background: SL.Surface.raised,
+          borderRadius: SL.Radius.xl,
+          boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}`,
+        }}
+      >
+        <div aria-hidden style={{ position: "absolute", top: -70, right: -50, width: 180, height: 180, borderRadius: "50%", background: colorOpacity(SL.Signal.action, 0.1), filter: "blur(50px)", zIndex: -1, pointerEvents: "none" }} />
+        <div aria-hidden style={{ position: "relative", width: 58, height: 58, display: "grid", placeItems: "center" }}>
+          <svg width={58} height={58} viewBox="0 0 58 58" style={{ position: "absolute", inset: 0, overflow: "visible" }}>
+            <path d="M0 12V0h12M46 0h12v12M58 46v12H46M12 58H0V46" fill="none" stroke={SL.Signal.action} strokeWidth={2.5} strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+          <SFSymbol name={symbol} size={20} weight={600} color={SL.Signal.action} />
+        </div>
+        <VStack alignment="leading" spacing={2}>
+          <Text size={SL.TypeSize.lead} weight={SL.Weight.semibold} color={SL.Ink.primary}>
+            {title}
+          </Text>
+          <Text {...slMeta()} color={SL.Ink.secondary}>
+            {detail}
+          </Text>
+        </VStack>
+      </div>
+    </SLPress>
+  );
+
+  const libraryTile = (
+    <SLPress scale={0.97} onPress={() => pick("photoLibrary")} style={{ width: 128, flexShrink: 0, borderRadius: SL.Radius.xl }}>
+      <div style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: SL.Space.s3, minHeight: 168, height: "100%", boxSizing: "border-box", padding: SL.Space.s4, textAlign: "left", background: SL.Surface.raised, borderRadius: SL.Radius.xl, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}` }}>
+        <div style={{ width: 44, height: 44, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
+          <SFSymbol name="photo.on.rectangle" size={18} weight={600} color={SL.Ink.primary} />
+        </div>
+        <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+          From your photos
+        </Text>
+      </div>
+    </SLPress>
+  );
+
+  /** The ways in, before there is anything on the plate: a photo — the camera first where there is one — or an idea to say. */
+  const startOptions = (
+    <VStack alignment="leading" spacing={SL.Space.s4} style={{ alignSelf: "stretch", animation: "sl-tally-in 0.28s ease-out both" }}>
+      <HStack alignment="top" spacing={SL.Space.s3} style={{ alignSelf: "stretch", alignItems: "stretch" }}>
+        {hasCamera ? (
+          <>
+            {snapTile("Snap your plate", "Or the package, or its label", "camera.fill", () => pick("camera"))}
+            {libraryTile}
+          </>
+        ) : (
+          snapTile("Pick a photo", "Your plate, a package or its label", "photo.on.rectangle", () => pick("photoLibrary"))
+        )}
       </HStack>
-    </ScrollView>
+      <ScrollView axis="horizontal" style={{ alignSelf: "stretch", marginLeft: -SL.Space.gutterSession, marginRight: -SL.Space.gutterSession }}>
+        <HStack spacing={SL.Space.s2} style={{ width: "max-content", paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession }}>
+          <Text {...slMeta()} color={SL.Ink.secondary} style={{ marginRight: 2 }}>
+            Try
+          </Text>
+          {IDEAS.map((idea) => (
+            <SLPress
+              key={idea}
+              scale={0.94}
+              bounces
+              aria-label={`Tell Tally: ${idea}`}
+              onPress={() => {
+                s.text = idea;
+                send();
+              }}
+              style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}
+            >
+              <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.medium), color: SL.Ink.primary, display: "inline-flex", alignItems: "center", paddingLeft: SL.Space.s3, paddingRight: SL.Space.s3, minHeight: 36, borderRadius: SL.Radius.pill, background: SL.Surface.raised, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairlineStrong}`, whiteSpace: "nowrap" }}>
+                {`“${idea}”`}
+              </span>
+            </SLPress>
+          ))}
+        </HStack>
+      </ScrollView>
+      <HStack alignment="top" spacing={6} style={{ alignSelf: "stretch", color: SL.Ink.tertiary }}>
+        <SFSymbol name="sparkles" size={SL.TypeSize.micro} style={{ marginTop: 2, flexShrink: 0 }} />
+        <Text size={SL.TypeSize.micro} weight={SL.Weight.regular} color={SL.Ink.tertiary}>
+          Tally reads it with Google's Gemini AI. Setline doesn't keep your photo.
+        </Text>
+      </HStack>
+    </VStack>
+  );
+
+  // MARK: - The dock
+
+  /** Another photo, any time: the phone offers its camera or its library. */
+  const photoButton = (
+    <SLPress scale={0.9} aria-label={s.items.length === 0 ? "Show Tally a photo" : "Show Tally another photo"} onPress={() => pick("photoLibrary")} style={{ borderRadius: "50%", flexShrink: 0 }}>
+      <div style={{ width: SL.Space.hitMin, height: SL.Space.hitMin, borderRadius: "50%", background: SL.Surface.raised2, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairlineStrong}`, display: "grid", placeItems: "center" }}>
+        <SFSymbol name={hasCamera ? "camera.fill" : "photo.on.rectangle"} size={16} weight={600} color={SL.Ink.primary} />
+      </div>
+    </SLPress>
   );
 
   /** The one place to tell Tally anything: what you ate, what to add, or what a wrong guess really was. */
@@ -1046,10 +1275,13 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
         display: "flex",
         alignItems: "flex-end",
         gap: SL.Space.s2,
-        alignSelf: "stretch",
+        flex: "1 1 0",
+        minWidth: 0,
+        minHeight: SL.Space.hitMin,
         borderRadius: 22,
-        background: SL.Surface.ground,
-        boxShadow: `inset 0 0 0 1px ${s.typing || s.replacing !== undefined ? colorOpacity(SL.Signal.action, 0.5) : SL.Surface.hairlineStrong}`,
+        background: SL.Surface.raised,
+        boxShadow: `inset 0 0 0 1px ${s.typing || s.replacing !== undefined ? colorOpacity(SL.Signal.action, 0.55) : SL.Surface.hairlineStrong}`,
+        transition: `box-shadow ${SL.Motion.base}s ease-out`,
       }}
     >
       <AutoGrowField
@@ -1077,80 +1309,67 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
         onPress={send}
         style={{ borderRadius: "50%", marginRight: 6, marginBottom: 6, flexShrink: 0 }}
       >
-        <div style={{ width: 32, height: 32, borderRadius: "50%", background: canSend ? SL.Signal.action : SL.Surface.hairlineStrong, display: "grid", placeItems: "center" }}>
+        <div
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: "50%",
+            background: canSend ? SL.Signal.action : SL.Surface.hairlineStrong,
+            display: "grid",
+            placeItems: "center",
+            transform: canSend ? "scale(1)" : "scale(0.88)",
+            transition: "transform 0.3s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.18s ease-out",
+          }}
+        >
           <SFSymbol name="arrow.up" size={14} weight={700} color={canSend ? SL.Signal.onAction : SL.Ink.tertiary} />
         </div>
       </SLPress>
     </div>
   );
 
-  /** Tally, what Tally says, and — when Tally asks something — the answers right under it. */
-  const tallyCard = (() => {
-    const open = s.phase === "results" ? openQuestion() : undefined;
+  /** Under the thumb: the one lime action, with what it adds, and under it the one place to tell Tally anything. */
+  const dock = (() => {
+    const chosen = s.items.filter((i) => !s.leftOut.has(i.id));
+    const kcal = chosen.reduce((t, i) => t + i.calories, 0);
+    // On a phone the keyboard needs the room; with a real keyboard the button can stay.
+    const showAdd = s.phase === "results" && chosen.length > 0 && !(s.typing && hasCamera);
     return (
-      <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s4, background: SL.Surface.raised, borderRadius: SL.Radius.xl, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}` }}>
-        <TallyGuide
-          line={tallyLine()}
-          mood={tallyMood()}
-          jumps={s.tallyJumps}
-          onTap={() => {
-            s.tallyJumps += 1;
-            bump();
-          }}
-        />
-        {s.phase === "results" && s.chat?.question && !s.thinking
-          ? chatChips(s.chat.question)
-          : s.phase === "results" && open
-            ? answerChips(open.question, open.food)
-            : null}
-        {/* Telling Tally, right under what Tally says. */}
-        {inputField}
-      </VStack>
+      <div style={{ position: "relative", flexShrink: 0, paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s2, background: SL.Surface.ground }}>
+        <SLHairline style={{ position: "absolute", top: 0, left: 0, right: 0 }} />
+        <div style={{ ...tallyColumn, display: "flex", flexDirection: "column", gap: SL.Space.s3 }}>
+        {showAdd && (
+          <div style={{ display: "flex", flexDirection: "column", opacity: s.thinking ? 0.5 : 1, transition: "opacity 0.2s ease-in-out", animation: "sl-tally-rise 0.22s ease-out both" }}>
+            <SLPrimaryButton
+              disabled={s.thinking}
+              onPress={() => {
+                const stamp = Math.trunc(Date.now());
+                onLog(chosen.map((item, offset) => ScannedFood.entry(item, { id: `food-${stamp + offset}`, on: date, meal })));
+              }}
+            >
+              <span style={{ display: "inline-flex", alignItems: "center", gap: SL.Space.s2 }}>
+                <span>{chosen.length === 1 ? `Add to ${Meal.spoken(meal)}` : `Add ${chosen.length} to ${Meal.spoken(meal)}`}</span>
+                <span style={{ opacity: 0.45 }}>·</span>
+                <span style={slNumerals}>{`${whole(kcal)} kcal`}</span>
+              </span>
+            </SLPrimaryButton>
+          </div>
+        )}
+        <HStack alignment="bottom" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+          {photoButton}
+          {inputField}
+        </HStack>
+        </div>
+      </div>
     );
   })();
 
-  const captureTile = (title: string, symbol: string, action: () => void) => (
-    <SLPress key={title} scale={0.97} onPress={action} style={{ flex: "1 1 0", minWidth: 0 }}>
-      <VStack spacing={SL.Space.s2} style={{ minHeight: 120, justifyContent: "center", background: SL.Surface.raised, borderRadius: SL.Radius.xl, boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}` }}>
-        <div style={{ width: 48, height: 48, borderRadius: "50%", background: SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-          <SFSymbol name={symbol} size={22} weight={600} color={SL.Signal.action} />
-        </div>
-        <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
-          {title}
-        </Text>
-      </VStack>
-    </SLPress>
-  );
-
-  /** The two ways in with a picture, as big quiet tiles. */
-  const captureTiles = (
-    <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
-      {cameraAvailable() && captureTile("Take a photo", "camera.fill", () => pick("camera"))}
-      {captureTile("From your photos", "photo.on.rectangle", () => pick("photoLibrary"))}
-    </HStack>
-  );
-
-  /** The photo, small, once it has been read — with the way to take another. */
-  const photoStrip = s.photo && (
-    <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
-      <img src={s.photo.url} alt="" style={{ width: 56, height: 56, objectFit: "cover", borderRadius: SL.Radius.md, flexShrink: 0 }} />
-      <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
-        Your photo
-      </Text>
-      <Spacer minLength={0} />
-      <SLPress scale={0.94} onPress={() => pick(cameraAvailable() ? "camera" : "photoLibrary")} style={{ borderRadius: SL.Radius.pill, flexShrink: 0 }}>
-        <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), color: SL.Ink.secondary, display: "inline-flex", alignItems: "center", gap: 6, paddingLeft: SL.Space.s3, paddingRight: SL.Space.s3, minHeight: 34, borderRadius: SL.Radius.pill, background: SL.Surface.raised2 }}>
-          <SFSymbol name="arrow.counterclockwise" size={SL.TypeSize.meta} weight={600} />
-          Retake
-        </span>
-      </SLPress>
-    </HStack>
-  );
+  // MARK: - The plate
 
   const confidence = (level: ScannedFood_Confidence) => {
     const [text, ink] = level === "high" ? ["Sure", SL.Signal.recovery] : level === "medium" ? ["Likely", SL.Ink.secondary] : ["Guess", SL.Signal.attention];
     return (
-      <span style={{ ...slFont(SL.TypeSize.micro, SL.Weight.semibold), color: ink, paddingLeft: SL.Space.s2, paddingRight: SL.Space.s2, paddingTop: 3, paddingBottom: 3, borderRadius: SL.Radius.pill, background: colorOpacity(ink, 0.14), whiteSpace: "nowrap", flexShrink: 0, lineHeight: 1.25 }}>
+      <span style={{ ...slFont(SL.TypeSize.micro, SL.Weight.semibold), color: ink, display: "inline-flex", alignItems: "center", gap: 4, whiteSpace: "nowrap", flexShrink: 0 }}>
+        <span aria-hidden style={{ width: 5, height: 5, borderRadius: "50%", background: ink }} />
         {text}
       </span>
     );
@@ -1175,6 +1394,7 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
           const items = [...s.items];
           items[index] = replaced;
           s.items = items;
+          if (s.editing === item.id) s.editing = replaced.id;
           bump();
         },
       }))}
@@ -1186,41 +1406,79 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
     />
   );
 
-  const resultRow = (index: number, item: ScannedFood) => {
-    const included = !s.leftOut.has(item.id);
+  /** Where the day stands once this plate is added, against the target. */
+  const dayFit = (kcal: number) => {
+    const day = app.nutrition({ on: date });
+    const target = day.targets?.calories ?? 0;
+    if (!(target > 0)) return undefined;
+    const left = target - day.calories - kcal;
+    const when = isSameDay(date, new Date()) ? "today" : "that day";
+    const goal = whole(target);
+    const line = left >= 0 ? `Leaves ${whole(left)} of your ${goal} kcal ${when}` : `Puts you ${whole(-left)} kcal over your ${goal} ${when}`;
+    return { eaten: day.calories, target, line, over: left < 0 };
+  };
+
+  /** One food: its name and what it brings, its grams one tap away. */
+  const plateRow = (index: number, item: ScannedFood) => {
     const isAdded = addedIDs().has(item.id);
+    const open = s.editing === item.id;
     const others = s.alternatives.get(item.id);
     return (
-      <VStack
-        alignment="leading"
-        spacing={SL.Space.s2}
-        style={{ alignSelf: "stretch", padding: SL.Space.s3, paddingLeft: SL.Space.s3 + (isAdded ? SL.Space.s6 : 0), background: isAdded ? colorOpacity(SL.Signal.actionTint, 0.35) : "transparent" }}
-      >
-        <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
-          <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
-            <Text {...slBody(SL.Weight.semibold)} color={included ? SL.Ink.primary : SL.Ink.tertiary}>
-              {item.name}
-            </Text>
-            <Text {...slMeta()} numerals color={SL.Ink.secondary}>
-              {`${whole(item.calories)} kcal · ${whole(item.protein)} g protein`}
-            </Text>
-          </VStack>
-          <Spacer minLength={SL.Space.s2} />
-          {confidence(item.confidence)}
-          <SLPress scale={0.9} aria-label={`Remove ${item.name}`} onPress={() => remove(item.id)} style={{ marginRight: -SL.Space.s2, flexShrink: 0 }}>
-            <div style={{ width: SL.Space.hitMin, height: SL.Space.hitMin, display: "grid", placeItems: "center" }}>
-              <div style={{ width: 30, height: 30, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
-                <SFSymbol name="xmark" size={12} weight={700} color={SL.Ink.secondary} />
-              </div>
-            </div>
-          </SLPress>
-        </HStack>
-        {included && (
-          <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+      <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}>
+        <SLPress
+          scale={0.985}
+          aria-expanded={open}
+          aria-label={`${item.name}, ${Math.round(item.grams)} grams, ${whole(item.calories)} kcal`}
+          onPress={() => {
+            s.editing = open ? undefined : item.id;
+            bump();
+          }}
+          style={{ alignSelf: "stretch", textAlign: "left", borderRadius: SL.Radius.md }}
+        >
+          <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
+            {isAdded && <SFSymbol name="arrow.turn.down.right" size={12} weight={600} color={SL.Ink.secondary} />}
+            <VStack alignment="leading" spacing={2} style={{ flex: "1 1 auto", minWidth: 0 }}>
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+                {item.name}
+              </Text>
+              <HStack spacing={6} style={{ flexWrap: "wrap", rowGap: 2 }}>
+                <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                  {`${whole(item.calories)} kcal · ${whole(item.protein)} g protein`}
+                </Text>
+                {confidence(item.confidence)}
+              </HStack>
+            </VStack>
+            <span
+              style={{
+                ...slFont(SL.TypeSize.meta, SL.Weight.semibold),
+                ...slNumerals,
+                color: open ? SL.Signal.action : SL.Ink.primary,
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                minWidth: open ? 46 : undefined,
+                paddingLeft: SL.Space.s3,
+                paddingRight: SL.Space.s3,
+                minHeight: 34,
+                borderRadius: SL.Radius.pill,
+                background: open ? SL.Signal.actionTint : SL.Surface.raised2,
+                boxShadow: `inset 0 0 0 1px ${open ? colorOpacity(SL.Signal.action, 0.5) : SL.Surface.hairlineStrong}`,
+                whiteSpace: "nowrap",
+                transition: "background-color 0.18s ease-out, box-shadow 0.18s ease-out, color 0.18s ease-out",
+              }}
+            >
+              {open ? <SFSymbol name="chevron.up" size={13} weight={700} color={SL.Signal.action} /> : `${Math.round(item.grams)} g`}
+            </span>
+          </HStack>
+        </SLPress>
+        {open && (
+          <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", animation: "sl-tally-in 0.2s ease-out both" }}>
             <GramsStepper
               grams={{
-                value: s.items[index].grams,
+                value: s.items[index]?.grams ?? item.grams,
                 set: (v) => {
+                  if (!s.items[index]) return;
                   const items = [...s.items];
                   items[index] = ScannedFood.scaled(items[index], { to: v });
                   s.items = items;
@@ -1229,127 +1487,118 @@ export function FoodPhotoScanSheet({ date, meal, onLog, onClose }: { date: Date;
               }}
               compact
             />
-            <Spacer minLength={0} />
             {others && others.length > 0 && otherMatch(others, item, index)}
+            <SLPress
+              scale={0.9}
+              aria-label={`Remove ${item.name}`}
+              onPress={() => {
+                s.editing = undefined;
+                remove(item.id);
+              }}
+              style={{ borderRadius: "50%", flexShrink: 0 }}
+            >
+              <div style={{ width: SL.Space.hitMin, height: SL.Space.hitMin, display: "grid", placeItems: "center" }}>
+                <div style={{ width: 34, height: 34, borderRadius: "50%", background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
+                  <SFSymbol name="trash" size={14} weight={600} color={SL.Ink.secondary} />
+                </div>
+              </div>
+            </SLPress>
           </HStack>
         )}
       </VStack>
     );
   };
 
-  const results = (() => {
+  /** What is on the plate, the total first: kcal, how it splits, and what it leaves of the day — then every food. */
+  const plate = (() => {
     const chosen = s.items.filter((i) => !s.leftOut.has(i.id));
+    const kcal = chosen.reduce((t, i) => t + i.calories, 0);
+    const fit = dayFit(kcal);
+    const landing = s.landing;
     return (
-      <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
-        <Text size={SL.TypeSize.micro} weight={SL.Weight.bold} tracking={1} color={SL.Ink.secondary}>
-          ON YOUR PLATE
-        </Text>
-        <VStack spacing={0} style={{ alignSelf: "stretch", alignItems: "stretch", background: SL.Surface.raised, borderRadius: SL.Radius.lg, overflow: "hidden" }}>
-          {s.items.map((item, index) => (
-            <div key={item.id} style={{ position: "relative", display: "flex", flexDirection: "column" }}>
-              {resultRow(index, item)}
-              {index > 0 && <SLHairline style={{ position: "absolute", top: 0, left: 0, right: 0 }} />}
-            </div>
-          ))}
-        </VStack>
-        <div style={{ paddingTop: SL.Space.s2 }}>
-          <MacroLine
-            calories={chosen.reduce((t, i) => t + i.calories, 0)}
-            protein={chosen.reduce((t, i) => t + i.protein, 0)}
-            carbs={chosen.reduce((t, i) => t + i.carbs, 0)}
-            fat={chosen.reduce((t, i) => t + i.fat, 0)}
-          />
+      <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", animation: "sl-tally-rise 0.3s ease-out both" }}>
+        <div
+          style={{
+            alignSelf: "stretch",
+            display: "flex",
+            flexDirection: "column",
+            background: SL.Surface.raised,
+            borderRadius: SL.Radius.xl,
+            boxShadow: `inset 0 0 0 1px ${SL.Surface.hairline}`,
+            opacity: s.thinking ? 0.45 : 1,
+            pointerEvents: s.thinking ? "none" : undefined,
+            transition: "opacity 0.25s ease-in-out",
+          }}
+        >
+          <VStack alignment="leading" spacing={SL.Space.s3} style={{ padding: SL.Space.s4 }}>
+            <HStack alignment="lastTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+              <Text as="h3" size={SL.TypeSize.lead} weight={SL.Weight.semibold} color={SL.Ink.primary}>
+                Your plate
+              </Text>
+              <Spacer minLength={0} />
+              <CountUp
+                value={kcal}
+                from={landing ? 0 : undefined}
+                ms={landing ? 260 + chosen.length * 110 + 320 : 420}
+                still={reduceMotion}
+                format={whole}
+                style={{ ...slFont(SL.TypeSize.display, SL.Weight.semibold), ...slNumerals, color: SL.Ink.primary, lineHeight: 1.05 }}
+              />
+              <Text {...slMeta()} color={SL.Ink.secondary}>
+                kcal
+              </Text>
+            </HStack>
+            <MacroSplit protein={chosen.reduce((t, i) => t + i.protein, 0)} carbs={chosen.reduce((t, i) => t + i.carbs, 0)} fat={chosen.reduce((t, i) => t + i.fat, 0)} />
+            {fit && <DayFit eaten={fit.eaten} adding={kcal} target={fit.target} line={fit.line} over={fit.over} />}
+          </VStack>
+          <div style={{ display: "flex", flexDirection: "column", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingBottom: SL.Space.s2 }}>
+            {s.items.map((item, index) => (
+              <div
+                key={item.id}
+                style={{
+                  position: "relative",
+                  display: "flex",
+                  flexDirection: "column",
+                  animation: `sl-tally-land 0.42s cubic-bezier(0.22, 1, 0.36, 1) ${landing ? 260 + index * 110 : 0}ms both`,
+                }}
+              >
+                <SLHairline style={{ position: "absolute", top: 0, left: 0, right: 0 }} />
+                {plateRow(index, item)}
+              </div>
+            ))}
+          </div>
         </div>
-        <Text {...slMeta()} color={SL.Ink.tertiary}>
+        <Text {...slMeta()} color={SL.Ink.tertiary} style={{ paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
           {s.chat !== undefined ? "Estimated by Tally from what it sees. Weighing beats guessing." : "Usual portions and standard values. Weighing beats guessing."}
         </Text>
       </VStack>
     );
   })();
 
-  /** One place to tell Tally anything, and under it the one lime action. */
-  const dock = (() => {
-    const chosen = s.items.filter((i) => !s.leftOut.has(i.id));
-    if (!(s.phase === "results" && chosen.length > 0 && !s.typing)) return null;
-    return (
-      <div
-        style={{
-          flexShrink: 0,
-          display: "flex",
-          flexDirection: "column",
-          paddingLeft: SL.Space.gutterSession,
-          paddingRight: SL.Space.gutterSession,
-          paddingTop: SL.Space.s2,
-          paddingBottom: SL.Space.s2,
-          background: SL.Surface.ground,
-        }}
-      >
-        <SLPrimaryButton
-          onPress={() => {
-            const stamp = Math.trunc(Date.now());
-            onLog(chosen.map((item, offset) => ScannedFood.entry(item, { id: `food-${stamp + offset}`, on: date, meal })));
-          }}
-        >
-          {chosen.length === 1 ? `Add to ${Meal.spoken(meal)}` : `Add ${chosen.length} items to ${Meal.spoken(meal)}`}
-        </SLPrimaryButton>
-      </div>
-    );
-  })();
-
   let phaseContent: ReactNode;
   switch (s.phase) {
     case "start":
-      phaseContent = (
-        <>
-          {captureTiles}
-          <div style={{ alignSelf: "stretch", display: "flex", justifyContent: "center", alignItems: "center", gap: 6, color: SL.Ink.tertiary }}>
-            <SFSymbol name="sparkles" size={SL.TypeSize.micro} />
-            <Text size={SL.TypeSize.micro} weight={SL.Weight.regular} color={SL.Ink.tertiary}>
-              Tally reads your photo with Google's Gemini AI. Setline doesn't keep it.
-            </Text>
-          </div>
-        </>
-      );
+    case "empty":
+      phaseContent = startOptions;
       break;
     case "reading":
-      phaseContent = (
-        <>
-          {photoStrip}
-          <div style={{ alignSelf: "stretch", display: "flex", justifyContent: "center", paddingTop: SL.Space.s4 }}>
-            <ScanWorking text="Reading your plate…" />
-          </div>
-        </>
-      );
+      phaseContent = null;
       break;
     case "results":
-      phaseContent = (
-        <>
-          {photoStrip}
-          {results}
-        </>
-      );
-      break;
-    case "empty":
-      phaseContent = (
-        <>
-          {photoStrip}
-          {captureTiles}
-        </>
-      );
+      phaseContent = plate;
       break;
   }
 
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: "1 1 0", minHeight: 0, height: "100%", background: SL.Surface.ground, paddingBottom: "env(safe-area-inset-bottom)" }}>
-      <style>{spinnerCSS}</style>
-      <div style={{ flexShrink: 0, paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: `calc(${SL.Space.s3}px + env(safe-area-inset-top))`, paddingBottom: SL.Space.s3 }}>
-        <ScanTopBar title="Ask Tally" subtitle="Say what you ate, or snap a photo" onClose={onClose} />
+      <style>{spinnerCSS + tallyCSS}</style>
+      <div style={{ ...tallyColumn, flexShrink: 0, paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: `calc(${SL.Space.s3}px + env(safe-area-inset-top))`, paddingBottom: SL.Space.s3 }}>
+        <ScanTopBar title="Ask Tally" subtitle={destination} onClose={onClose} />
       </div>
 
-      <ScrollView style={{ flex: "1 1 0" }}>
-        <VStack alignment="leading" spacing={SL.Space.s4} style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingBottom: SL.Space.s4 }}>
-          {/* One place to talk: Tally asks, the chips under it answer. */}
-          {tallyCard}
+      <ScrollView innerRef={scrollRef} style={{ flex: "1 1 0" }}>
+        <VStack alignment="leading" spacing={SL.Space.s4} style={{ ...tallyColumn, paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Space.s2, paddingBottom: SL.Space.s6 }}>
+          {thread}
           {phaseContent}
         </VStack>
       </ScrollView>
@@ -1586,29 +1835,219 @@ export const MealScanner = {
 
 // MARK: - Shared pieces
 
+/** Where Tally's words start: past the mascot, so every line Tally said sits in one column. */
+const TALLY_INSET = 52 + SL.Space.s3;
+
+/** Ideas to tap on an empty plate: each one is read like typed words. */
+const IDEAS = ["2 eggs and toast", "Protein shake", "Spaghetti bolognese", "Coffee with milk"];
+
+/** On a wide screen the conversation stays a readable column, centred. */
+const tallyColumn: CSSProperties = { width: "100%", maxWidth: 640, marginLeft: "auto", marginRight: "auto", boxSizing: "border-box" };
+
+const tallyCSS = `
+@keyframes sl-tally-dot { 0%, 64%, 100% { opacity: 0.35; transform: translateY(0); } 32% { opacity: 1; transform: translateY(-3px); } }
+@keyframes sl-tally-sweep { from { transform: translateY(-42px); } to { transform: translateY(196px); } }
+@keyframes sl-tally-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@keyframes sl-tally-rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
+@keyframes sl-tally-land { from { opacity: 0; transform: translateY(-10px) scale(0.96); } to { opacity: 1; transform: none; } }
+@keyframes sl-tally-fade { from { opacity: 0; } to { opacity: 1; } }
+`;
+
 /**
  * Tally, the app's mascot, guiding the scan: a few bars with a face beside
  * one speech bubble that says what is happening and what Tally wants to know.
  */
-function TallyGuide({ line, mood, jumps, onTap }: { line: string; mood: TallyMascot_Mood; jumps: number; onTap: () => void }) {
+function TallyGuide({ line, mood, jumps, working = false, still = false, onTap }: { line: string; mood: TallyMascot_Mood; jumps: number; working?: boolean; still?: boolean; onTap: () => void }) {
   return (
     <HStack alignment="top" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
       <div aria-hidden onClick={onTap} style={{ width: 52, height: 56, flexShrink: 0, display: "flex", alignItems: "flex-end", justifyContent: "flex-start", overflow: "visible", cursor: "pointer" }}>
         <TallyMascot done={3} goal={3} mood={mood} unit={12} jumps={jumps} />
       </div>
-      <div onClick={onTap} aria-label={`Tally says: ${line}`} role="status" style={{ position: "relative", flex: "1 1 0", minWidth: 0, paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}>
+      <div
+        onClick={onTap}
+        aria-label={working ? `Tally is reading. ${line}` : `Tally says: ${line}`}
+        role="status"
+        style={{ position: "relative", flex: "1 1 0", minWidth: 0, paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}
+      >
         {/* A rounded bubble with a small tail on the left, toward Tally. */}
         <svg aria-hidden style={{ position: "absolute", inset: 0, width: "100%", height: "100%", overflow: "visible", pointerEvents: "none" }}>
-          <rect x={0} y={0} width="100%" height="100%" rx={16} fill={SL.Surface.raised2} />
+          <rect x={0} y={0} width="100%" height="100%" rx={18} fill={SL.Surface.raised2} />
           <path d="M2 16 L-8 28 L2 32 Z" fill={SL.Surface.raised2} />
-          <rect x={0} y={0} width="100%" height="100%" rx={16} fill="none" stroke={SL.Surface.hairlineStrong} strokeWidth={1} />
-          <path d="M2 16 L-8 28 L2 32 Z" fill="none" stroke={SL.Surface.hairlineStrong} strokeWidth={1} />
+          <rect x={0} y={0} width="100%" height="100%" rx={18} fill="none" stroke={SL.Surface.hairlineStrong} strokeWidth={1} />
+          <path d="M2 16 L-8 28 L2 32" fill="none" stroke={SL.Surface.hairlineStrong} strokeWidth={1} />
         </svg>
-        <Text {...slBody(SL.Weight.medium)} color={SL.Ink.primary} style={{ position: "relative", display: "block" }}>
-          {line}
-        </Text>
+        <span key={line} style={{ position: "relative", display: "block", animation: `sl-tally-fade ${SL.Motion.base}s ease-out both` }}>
+          {working && <TypingDots still={still} />}
+          <Text size={SL.TypeSize.lead} weight={SL.Weight.medium} color={working ? SL.Ink.secondary : SL.Ink.primary} style={{ transition: `color ${SL.Motion.base}s ease-out` }}>
+            {line}
+          </Text>
+        </span>
       </div>
     </HStack>
+  );
+}
+
+/** Three dots that rise one after another while Tally reads. */
+function TypingDots({ still }: { still: boolean }) {
+  return (
+    <span aria-hidden style={{ display: "inline-flex", alignItems: "center", gap: 4, height: 10, marginRight: SL.Space.s2, verticalAlign: "0.12em" }}>
+      {[0, 1, 2].map((dot) => (
+        <span
+          key={dot}
+          style={{
+            width: 6,
+            height: 6,
+            borderRadius: "50%",
+            background: SL.Signal.action,
+            opacity: still ? 0.7 : undefined,
+            animation: still ? undefined : `sl-tally-dot 1.1s ease-in-out ${dot * 0.16}s infinite`,
+          }}
+        />
+      ))}
+    </span>
+  );
+}
+
+/** Something Tally said earlier, quieter than what Tally says now. */
+function TallyEarlier({ line }: { line: string }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "flex-start", paddingLeft: TALLY_INSET }} aria-label={`Tally said: ${line}`}>
+      <Text {...slBody()} color={SL.Ink.secondary} style={{ display: "block", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingTop: 10, paddingBottom: 10, background: SL.Surface.raised, borderRadius: "6px 18px 18px 18px" }}>
+        {line}
+      </Text>
+    </div>
+  );
+}
+
+/** What the person told Tally, on their side. */
+function YouBubble({ text }: { text: string }) {
+  return (
+    <div style={{ display: "flex", justifyContent: "flex-end", paddingLeft: TALLY_INSET }} aria-label={`You said: ${text}`}>
+      <Text
+        {...slBody(SL.Weight.medium)}
+        color={SL.Ink.primary}
+        style={{ display: "block", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingTop: 10, paddingBottom: 10, background: SL.Signal.actionTint, boxShadow: `inset 0 0 0 1px ${colorOpacity(SL.Signal.action, 0.22)}`, borderRadius: "18px 18px 6px 18px" }}
+      >
+        {text}
+      </Text>
+    </div>
+  );
+}
+
+/** The photo the person showed Tally; while Tally reads it, a lime line sweeps down it, the way a scanner reads a page. */
+function PhotoBubble({ url, scanning, still }: { url: string; scanning: boolean; still: boolean }) {
+  const radius = "20px 20px 6px 20px";
+  return (
+    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+      <div role="img" aria-label={scanning ? "Your photo, being read" : "Your photo"} style={{ position: "relative", width: 196, height: 196, borderRadius: radius, overflow: "hidden", isolation: "isolate", background: SL.Surface.raised }}>
+        <img src={url} alt="" style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }} />
+        {scanning && (
+          <div aria-hidden style={{ position: "absolute", inset: 0, background: "rgba(0,0,0,0.18)", animation: `sl-tally-fade ${SL.Motion.slow}s ease-out both` }}>
+            {!still && (
+              <div style={{ position: "absolute", top: 0, left: 0, right: 0, height: 42, mixBlendMode: "plus-lighter", animation: "sl-tally-sweep 1.8s ease-in-out infinite" }}>
+                <div style={{ height: 40, background: `linear-gradient(to bottom, ${colorOpacity(SL.Signal.action, 0)}, ${colorOpacity(SL.Signal.action, 0.32)})` }} />
+                <div style={{ height: 2, background: SL.Signal.action, boxShadow: `0 0 12px ${colorOpacity(SL.Signal.action, 0.8)}` }} />
+              </div>
+            )}
+          </div>
+        )}
+        <div aria-hidden style={{ position: "absolute", inset: 0, borderRadius: radius, boxShadow: `inset 0 0 0 1px ${scanning ? colorOpacity(SL.Signal.action, 0.6) : SL.Surface.hairlineStrong}`, transition: `box-shadow ${SL.Motion.slow}s ease-out`, pointerEvents: "none" }} />
+      </div>
+    </div>
+  );
+}
+
+/** A number that counts to its new value instead of jumping there. */
+function CountUp({ value, from, ms, still, format, style }: { value: number; from?: number; ms: number; still: boolean; format: (v: number) => string; style?: CSSProperties }) {
+  const [shown, setShown] = useState(from ?? value);
+  const at = useRef(from ?? value);
+  useEffect(() => {
+    if (still) return;
+    const start = performance.now();
+    const begin = at.current;
+    let frame = 0;
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - start) / ms);
+      const eased = 1 - Math.pow(1 - p, 3);
+      at.current = begin + (value - begin) * eased;
+      setShown(at.current);
+      if (p < 1) frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [value, ms, still]);
+  return <span style={style}>{format(still ? value : shown)}</span>;
+}
+
+/** How the plate's kcal split: protein, carbs and fat as one bar in three strengths of lime, with the grams under it. */
+function MacroSplit({ protein, carbs, fat }: { protein: number; carbs: number; fat: number }) {
+  const parts = [
+    { label: "protein", grams: protein, kcal: protein * 4, strength: 1 },
+    { label: "carbs", grams: carbs, kcal: carbs * 4, strength: 0.6 },
+    { label: "fat", grams: fat, kcal: fat * 9, strength: 0.38 },
+  ];
+  return (
+    <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }} aria-label={`${Math.round(protein)} grams protein, ${Math.round(carbs)} carbs, ${Math.round(fat)} fat`} role="img">
+      <div aria-hidden style={{ alignSelf: "stretch", display: "flex", gap: 3, height: 6, borderRadius: SL.Radius.pill, background: SL.Surface.raised2 }}>
+        {parts.map((part) => (
+          <div
+            key={part.label}
+            style={{
+              flex: `${Math.max(part.kcal, 0)} 1 0px`,
+              minWidth: part.kcal > 0 ? 4 : 0,
+              display: part.kcal > 0 ? "block" : "none",
+              borderRadius: SL.Radius.pill,
+              background: colorOpacity(SL.Signal.action, part.strength),
+              transition: "flex-grow 0.45s cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+          />
+        ))}
+      </div>
+      <HStack aria-hidden spacing={SL.Space.s4} style={{ flexWrap: "wrap", rowGap: 4 }}>
+        {parts.map((part) => (
+          <HStack key={part.label} spacing={6}>
+            <span style={{ width: 6, height: 6, borderRadius: "50%", background: colorOpacity(SL.Signal.action, part.strength), flexShrink: 0 }} />
+            <Text size={SL.TypeSize.meta} weight={SL.Weight.semibold} numerals color={SL.Ink.primary}>
+              {`${Math.round(part.grams)} g`}
+            </Text>
+            <Text {...slMeta()} color={SL.Ink.secondary}>
+              {part.label}
+            </Text>
+          </HStack>
+        ))}
+      </HStack>
+    </VStack>
+  );
+}
+
+/** The day with this plate on it: what was eaten, what this adds, against the target — amber when it goes over. */
+function DayFit({ eaten, adding, target, line, over }: { eaten: number; adding: number; target: number; line: string; over: boolean }) {
+  const before = Math.min(1, eaten / target) * 100;
+  const now = Math.max(0, Math.min(1, (eaten + adding) / target) * 100 - before);
+  return (
+    <VStack alignment="leading" spacing={6} style={{ alignSelf: "stretch", paddingTop: SL.Space.s1 }} role="img" aria-label={line}>
+      <div aria-hidden style={{ alignSelf: "stretch", position: "relative", height: 4, borderRadius: SL.Radius.pill, background: SL.Surface.raised2, overflow: "hidden" }}>
+        <div style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: `${before}%`, borderRadius: SL.Radius.pill, background: colorOpacity(SL.Ink.secondary, 0.5) }} />
+        {/* The rest of the bar, drawn as far as this plate reaches: it grows by scale, not by width. */}
+        <div
+          style={{
+            position: "absolute",
+            top: 0,
+            bottom: 0,
+            left: `${before}%`,
+            width: `${100 - before}%`,
+            borderRadius: SL.Radius.pill,
+            background: over ? SL.Signal.attention : SL.Signal.action,
+            transformOrigin: "left center",
+            transform: `scaleX(${before >= 100 ? 0 : now / (100 - before)})`,
+            transition: "transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.2s ease-out",
+          }}
+        />
+      </div>
+      <Text {...slMeta()} color={over ? SL.Signal.attention : SL.Ink.secondary}>
+        {line}
+      </Text>
+    </VStack>
   );
 }
 

@@ -1086,9 +1086,12 @@ export class AppState {
   async scanMeal(request: FoodScanRequest): Promise<MealScanService_Outcome> {
     // `?fakeMealScan=<answer json>` stands in for the server (-SetlineFakeMealScan).
     // A production build reads none of it.
-    const fake = import.meta.env.DEV ? new URLSearchParams(location.search).get("fakeMealScan") : null;
+    // `&fakeMealScanDelay=<seconds>` holds it longer, to watch Tally read (-SetlineFakeMealScanDelay).
+    const query = import.meta.env.DEV ? new URLSearchParams(location.search) : null;
+    const fake = query?.get("fakeMealScan") ?? null;
     if (fake) {
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      const delay = Number(query?.get("fakeMealScanDelay") ?? "1");
+      await new Promise((resolve) => setTimeout(resolve, (Number.isFinite(delay) ? delay : 1) * 1000));
       return { kind: "answer", value: FoodScanAnswer.decode(JSON.parse(fake)) };
     }
     return this.mealScan.scan(request, { auth: this.auth });
