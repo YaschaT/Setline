@@ -25,7 +25,7 @@ public struct NutritionHistory: Equatable, Sendable {
         public let flags: [Flag]
         public var id: String { summary.dateKey }
         public var isLogged: Bool { !summary.entries.isEmpty }
-        /// Calories within 10 % of the target and protein at 90 % or more.
+        /// Calories within 100 kcal of the target and protein at 90 % or more.
         public var onTarget: Bool { isLogged && summary.hasTarget && flags.isEmpty }
     }
 
@@ -78,13 +78,17 @@ public struct NutritionHistory: Equatable, Sendable {
         return NutritionHistory(days: days, calorieTarget: targets.map(\.calories).flatMap { $0 > 0 ? $0 : nil })
     }
 
+    /// How far a day may land from its kcal goal, either way, and still be
+    /// on it: 100 kcal, a snack's worth.
+    public static let calorieBand = 100.0
+
     static func flags(_ day: NutritionDay) -> [Flag] {
         guard !day.entries.isEmpty, let targets = day.targets else { return [] }
         var flags: [Flag] = []
         if targets.calories > 0 {
-            let ratio = day.calories / Double(targets.calories)
-            if ratio > 1.1 { flags.append(.overCalories) }
-            if ratio < 0.9 { flags.append(.underCalories) }
+            let gap = day.calories - Double(targets.calories)
+            if gap > calorieBand { flags.append(.overCalories) }
+            if gap < -calorieBand { flags.append(.underCalories) }
         }
         if targets.protein > 0, day.protein < 0.9 * Double(targets.protein) { flags.append(.lowProtein) }
         if targets.carbs > 0, day.carbs < 0.7 * Double(targets.carbs) { flags.append(.lowCarbs) }

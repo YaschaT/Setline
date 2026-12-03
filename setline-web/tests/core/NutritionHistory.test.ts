@@ -42,11 +42,26 @@ test("testFlagsLowProteinLowCarbsAndUnderCalories", () => {
 
 test("testAveragesCountOnlyLoggedDays", () => {
   const history = NutritionHistory.make({
-    entries: [entry(1, { kcal: 2500, protein: 160, carbs: 300 }), entry(3, { kcal: 2200, protein: 140, carbs: 300 })],
+    entries: [entry(1, { kcal: 2660, protein: 160, carbs: 300 }), entry(3, { kcal: 2200, protein: 140, carbs: 300 })],
     targets, days: 7, before: today,
   });
-  assertClose(NutritionHistory.averageCalories(history) ?? 0, 2350, 0.1);
-  assertEqual(NutritionHistory.averageGap(history), -350);
+  assertClose(NutritionHistory.averageCalories(history) ?? 0, 2430, 0.1);
+  assertEqual(NutritionHistory.averageGap(history), -270);
   assertEqual(NutritionHistory.daysOnCalories(history), 1);
   assertEqual(NutritionHistory.daysProteinHit(history), 1);
+});
+
+test("testOnTheKcalGoalMeansWithin100EitherWay", () => {
+  const history = NutritionHistory.make({
+    entries: [
+      entry(1, { kcal: 2800, protein: 160, carbs: 330 }), entry(2, { kcal: 2801, protein: 160, carbs: 330 }),
+      entry(3, { kcal: 2600, protein: 160, carbs: 330 }), entry(4, { kcal: 2599, protein: 160, carbs: 330 }),
+    ],
+    targets, days: 7, before: today,
+  });
+  assertEqual(history.days[0].flags, []);
+  assertEqual(history.days[1].flags, ["overCalories"]);
+  assertEqual(history.days[2].flags, []);
+  assertEqual(history.days[3].flags, ["underCalories"]);
+  assertEqual(NutritionHistory.daysOnCalories(history), 2);
 });

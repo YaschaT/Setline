@@ -316,6 +316,19 @@ struct NutritionHomeView: View {
         return max(0, shown.calories - Double(target))
     }
 
+    /// Where the day on screen stands against its kcal goal. Within 100 kcal
+    /// of it, either way, is on it — the strip and the week count read it the
+    /// same way. Today is still being eaten, so it is never short.
+    private enum KcalFit { case noGoal, open, reached, over, short }
+
+    private var kcalFit: KcalFit {
+        guard shown.hasTarget, let target = shown.targets?.calories else { return .noGoal }
+        let gap = shown.calories - Double(target)
+        if gap > NutritionHistory.calorieBand { return .over }
+        if gap >= -NutritionHistory.calorieBand { return .reached }
+        return isToday ? .open : .short
+    }
+
     // MARK: - The head
 
     /// Training's head, so the tabs read as one app: the avatar to Account,
@@ -332,12 +345,29 @@ struct NutritionHomeView: View {
     private var proteinEaten: Double { shown.total(of: .protein) }
     private var proteinMet: Bool { proteinTarget > 0 && proteinEaten >= proteinTarget }
 
-    /// "1,860 kcal left" today; on a day that is over, how it ended.
+    /// "1,860 kcal left" today; on a day that ended, how it ended: on the
+    /// goal, over it or short of it.
     private var leftLine: String {
-        guard shown.hasTarget else { return "Set a daily goal" }
-        if over > 0 { return "\(app.display.whole(Decimal(over))) kcal over" }
-        if isToday { return "\(app.display.whole(Decimal(shown.remaining))) kcal left" }
-        return shown.remaining == 0 ? "Goal reached" : "\(app.display.whole(Decimal(shown.remaining))) kcal under"
+        let left = app.display.whole(Decimal(shown.remaining))
+        switch kcalFit {
+        case .noGoal: return "Set a daily goal"
+        case .over: return "\(app.display.whole(Decimal(over))) kcal over"
+        case .short: return "\(left) kcal short"
+        case .open: return "\(left) kcal left"
+        case .reached:
+            // Within 100 of the goal; the big number above says by how much.
+            return isToday && shown.remaining > 0 ? "\(left) kcal left" : "Goal reached"
+        }
+    }
+
+    /// Lime while the goal is in reach or reached, amber over it, plain when
+    /// a day ended short of it.
+    private var leftInk: Color {
+        switch kcalFit {
+        case .over: return SL.Signal.attention
+        case .short, .noGoal: return SL.Ink.secondary
+        case .open, .reached: return SL.Signal.action
+        }
     }
 
     private var proteinLine: String? {
@@ -354,7 +384,8 @@ struct NutritionHomeView: View {
     private var hero: some View {
         let target = Double(shown.targets?.calories ?? 0)
         let eaten = shown.calories
-        let isOver = over > 0
+        let fit = kcalFit
+        let isOver = fit == .over
         return VStack(alignment: .leading, spacing: 0) {
             heroEyebrow
 
@@ -392,7 +423,8 @@ struct NutritionHomeView: View {
             .padding(.top, SL.Space.s1)
 
             if shown.hasTarget {
-                SLBar(fraction: shown.consumed, height: 8, fill: isOver ? SL.Signal.attention : SL.Signal.action)
+                SLBar(fraction: shown.consumed, height: 8,
+                      fill: isOver ? SL.Signal.attention : fit == .short ? SL.Ink.secondary : SL.Signal.action)
                     .padding(.top, SL.Space.s3)
             }
 
@@ -400,7 +432,7 @@ struct NutritionHomeView: View {
                 Text(leftLine)
                     .slBody(SL.Weight.semibold)
                     .slNumerals()
-                    .foregroundStyle(isOver ? SL.Signal.attention : shown.hasTarget ? SL.Signal.action : SL.Ink.secondary)
+                    .foregroundStyle(leftInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: SL.Space.s2)
@@ -749,24 +781,42 @@ struct NutritionHomeView: View {
             && !day.flags.contains(.overCalories) && !day.flags.contains(.underCalories)
     }
 
-    /// What a day came to, said under its date in place of a coloured dot
-    /// nobody could read: its kcal, lime on the goal, amber over it, plain
-    /// under it, a dash when nothing was logged. The number says what the
-    /// colour means. Today is still being eaten, so it is never judged.
+    /// What a day came to: its kcal under the date, and under that a small
+    /// gauge, the hero's bar in miniature. Full and lime when the day landed
+    /// within 100 kcal of the goal, full and amber when it went more than
+    /// 100 over, part-filled and grey when it fell more than 100 short — how
+    /// far it got. Lime is kept for the days that made it, so a good week
+    /// reads as a row of lime and a bad day stands out of it. Today is still
+    /// being eaten, so its gauge only fills, in white. A dash when nothing
+    /// was logged.
     private func dayKcal(_ summary: NutritionDay, flags: [NutritionHistory.Flag], isToday: Bool) -> DayKcal {
         guard !summary.entries.isEmpty else { return DayKcal(text: "–", ink: SL.Ink.tertiary, spoken: "Nothing logged") }
         let text = app.display.whole(Decimal(summary.calories))
-        if isToday { return DayKcal(text: text, ink: SL.Ink.primary, spoken: "\(text) kcal so far") }
-        guard summary.hasTarget else { return DayKcal(text: text, ink: SL.Ink.secondary, spoken: "\(text) kcal") }
-        if flags.contains(.overCalories) { return DayKcal(text: text, ink: SL.Signal.attention, spoken: "\(text) kcal, over your goal") }
-        if flags.contains(.underCalories) { return DayKcal(text: text, ink: SL.Ink.secondary, spoken: "\(text) kcal, under your goal") }
-        return DayKcal(text: text, ink: SL.Signal.action, spoken: "\(text) kcal, on your goal")
+        guard summary.hasTarget, let target = summary.targets?.calories, target > 0 else {
+            return DayKcal(text: text, ink: SL.Ink.secondary, spoken: "\(text) kcal")
+        }
+        let reached = min(1, summary.calories / Double(target))
+        if isToday {
+            return DayKcal(text: text, ink: SL.Ink.primary, spoken: "\(text) kcal so far", fill: reached, gauge: SL.Ink.primary.opacity(0.75))
+        }
+        let gap = app.display.whole(Decimal(abs(summary.calories - Double(target)).rounded()))
+        if flags.contains(.overCalories) {
+            return DayKcal(text: text, ink: SL.Signal.attention, spoken: "\(text) kcal, \(gap) over your goal", fill: 1, gauge: SL.Signal.attention)
+        }
+        if flags.contains(.underCalories) {
+            return DayKcal(text: text, ink: SL.Ink.secondary, spoken: "\(text) kcal, \(gap) short of your goal", fill: reached, gauge: SL.Ink.secondary)
+        }
+        return DayKcal(text: text, ink: SL.Ink.primary, spoken: "\(text) kcal, on your goal", fill: 1, gauge: SL.Signal.action)
     }
 
     private struct DayKcal {
         let text: String
         let ink: Color
         let spoken: String
+        /// How full the gauge under the number is, 0…1.
+        var fill: Double = 0
+        /// Its colour; nil leaves the gauge out.
+        var gauge: Color? = nil
     }
 
     /// Five weeks and today, today on the right: the weekday, the date, and
@@ -832,9 +882,11 @@ struct NutritionHomeView: View {
                     .foregroundStyle(kcal.ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
+                dayGauge(kcal)
+                    .padding(.top, 2)
             }
             .padding(.horizontal, 2)
-            .frame(width: key == nil ? 52 : 46, height: 66)
+            .frame(width: key == nil ? 52 : 46, height: 76)
             .background(
                 RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
                     .fill(isSelected ? SL.Surface.raised2 : .clear)
@@ -849,6 +901,19 @@ struct NutritionHomeView: View {
         .accessibilityLabel(key == nil ? "Today" : date.formatted(.dateTime.weekday(.wide).day().month(.wide)))
         .accessibilityValue(kcal.spoken)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// The day's gauge: a short track and how far the day filled it.
+    private func dayGauge(_ kcal: DayKcal) -> some View {
+        let width: CGFloat = 26
+        return ZStack(alignment: .leading) {
+            Capsule().fill(kcal.gauge == nil ? Color.clear : Color.white.opacity(0.08))
+            Capsule()
+                .fill(kcal.gauge ?? .clear)
+                .frame(width: kcal.fill > 0 ? max(3, width * kcal.fill) : 0)
+        }
+        .frame(width: width, height: 3)
+        .accessibilityHidden(true)
     }
 
     private func flagChip(_ text: String, ink: Color) -> some View {

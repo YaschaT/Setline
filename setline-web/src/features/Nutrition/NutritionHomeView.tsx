@@ -68,12 +68,23 @@ interface Toast {
   undo?: () => void;
 }
 
-/** A day's kcal as the strip says it: the number, its colour, and in words. */
+/** A day's kcal as the strip says it: the number, its colour, in words, and the gauge under it. */
 interface DayKcal {
   text: string;
   ink: string;
   spoken: string;
+  /** How full the gauge under the number is, 0…1. */
+  fill?: number;
+  /** Its colour; undefined leaves the gauge out. */
+  gauge?: string;
 }
+
+/**
+ * Where the day on screen stands against its kcal goal. Within 100 kcal of it,
+ * either way, is on it — the strip and the week count read it the same way.
+ * Today is still being eaten, so it is never short.
+ */
+type KcalFit = "noGoal" | "open" | "reached" | "over" | "short";
 
 const swipeReveal = 112;
 /** 48 in the design; it has to grow with the text or "12:45" is cut. */
@@ -247,6 +258,15 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     const target = shown.targets?.calories;
     if (!NutritionDay.hasTarget(shown) || target === undefined) return 0;
     return Math.max(0, shown.calories - target);
+  })();
+
+  const kcalFit: KcalFit = (() => {
+    const target = shown.targets?.calories;
+    if (!NutritionDay.hasTarget(shown) || target === undefined) return "noGoal";
+    const gap = shown.calories - target;
+    if (gap > NutritionHistory.calorieBand) return "over";
+    if (gap >= -NutritionHistory.calorieBand) return "reached";
+    return isToday ? "open" : "short";
   })();
 
   // MARK: - The day
@@ -462,14 +482,22 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     );
   })();
 
-  /** "1,860 kcal left" today; on a day that is over, how it ended. */
+  /** "1,860 kcal left" today; on a day that ended, how it ended: on the goal, over it or short of it. */
   const leftLine = (() => {
-    if (!NutritionDay.hasTarget(shown)) return "Set a daily goal";
-    if (over > 0) return `${whole(over)} kcal over`;
     const remaining = NutritionDay.remaining(shown);
-    if (isToday) return `${whole(remaining)} kcal left`;
-    return remaining === 0 ? "Goal reached" : `${whole(remaining)} kcal under`;
+    switch (kcalFit) {
+      case "noGoal": return "Set a daily goal";
+      case "over": return `${whole(over)} kcal over`;
+      case "short": return `${whole(remaining)} kcal short`;
+      case "open": return `${whole(remaining)} kcal left`;
+      case "reached":
+        // Within 100 of the goal; the big number above says by how much.
+        return isToday && remaining > 0 ? `${whole(remaining)} kcal left` : "Goal reached";
+    }
   })();
+
+  /** Lime while the goal is in reach or reached, amber over it, plain when a day ended short of it. */
+  const leftInk = kcalFit === "over" ? SL.Signal.attention : kcalFit === "short" || kcalFit === "noGoal" ? SL.Ink.secondary : SL.Signal.action;
 
   const proteinLine = (() => {
     if (proteinTarget <= 0) return undefined;
@@ -580,7 +608,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   const hero = (() => {
     const target = shown.targets?.calories ?? 0;
     const eaten = shown.calories;
-    const isOver = over > 0;
+    const isOver = kcalFit === "over";
     const hasTarget = NutritionDay.hasTarget(shown);
     return (
       <VStack
@@ -631,7 +659,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           <SLBar
             fraction={NutritionDay.consumed(shown)}
             height={8}
-            fill={isOver ? SL.Signal.attention : SL.Signal.action}
+            fill={isOver ? SL.Signal.attention : kcalFit === "short" ? SL.Ink.secondary : SL.Signal.action}
             style={{ marginTop: SL.Space.s3, alignSelf: "stretch" }}
           />
         )}
@@ -640,7 +668,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           <Text
             {...slBody(SL.Weight.semibold)}
             numerals
-            color={isOver ? SL.Signal.attention : hasTarget ? SL.Signal.action : SL.Ink.secondary}
+            color={leftInk}
             lineLimit={1}
             minimumScaleFactor={0.8}
           >
@@ -826,19 +854,38 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   }, [diaryDay]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /**
-   * What a day came to, said under its date in place of a coloured dot nobody
-   * could read: its kcal, lime on the goal, amber over it, plain under it, a
-   * dash when nothing was logged. The number says what the colour means.
-   * Today is still being eaten, so it is never judged.
+   * What a day came to: its kcal under the date, and under that a small gauge,
+   * the hero's bar in miniature. Full and lime when the day landed within 100
+   * kcal of the goal, full and amber when it went more than 100 over,
+   * part-filled and grey when it fell more than 100 short — how far it got.
+   * Lime is kept for the days that made it, so a good week reads as a row of
+   * lime and a bad day stands out of it. Today is still being eaten, so its
+   * gauge only fills, in white. A dash when nothing was logged.
    */
   const dayKcal = (summary: NutritionDay, flags: readonly string[], isToday: boolean): DayKcal => {
     if (summary.entries.length === 0) return { text: "–", ink: SL.Ink.tertiary, spoken: "Nothing logged" };
     const text = whole(summary.calories);
-    if (isToday) return { text, ink: SL.Ink.primary, spoken: `${text} kcal so far` };
-    if (!NutritionDay.hasTarget(summary)) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal` };
-    if (flags.includes("overCalories")) return { text, ink: SL.Signal.attention, spoken: `${text} kcal, over your goal` };
-    if (flags.includes("underCalories")) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal, under your goal` };
-    return { text, ink: SL.Signal.action, spoken: `${text} kcal, on your goal` };
+    const target = summary.targets?.calories;
+    if (!NutritionDay.hasTarget(summary) || target === undefined || !(target > 0)) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal` };
+    const reached = Math.min(1, summary.calories / target);
+    if (isToday) return { text, ink: SL.Ink.primary, spoken: `${text} kcal so far`, fill: reached, gauge: colorOpacity(SL.Ink.primary, 0.75) };
+    const gap = whole(Math.round(Math.abs(summary.calories - target)));
+    if (flags.includes("overCalories")) return { text, ink: SL.Signal.attention, spoken: `${text} kcal, ${gap} over your goal`, fill: 1, gauge: SL.Signal.attention };
+    if (flags.includes("underCalories")) return { text, ink: SL.Ink.secondary, spoken: `${text} kcal, ${gap} short of your goal`, fill: reached, gauge: SL.Ink.secondary };
+    return { text, ink: SL.Ink.primary, spoken: `${text} kcal, on your goal`, fill: 1, gauge: SL.Signal.action };
+  };
+
+  /** The day's gauge: a short track and how far the day filled it. */
+  const dayGauge = (mark: DayKcal) => {
+    const width = 26;
+    const fill = mark.fill ?? 0;
+    return (
+      <span aria-hidden style={{ position: "relative", display: "block", width, height: 3, marginTop: 2, borderRadius: SL.Radius.pill, background: mark.gauge === undefined ? "transparent" : "rgba(255,255,255,0.08)", flexShrink: 0 }}>
+        {mark.gauge !== undefined && fill > 0 && (
+          <span style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: Math.max(3, width * fill), borderRadius: SL.Radius.pill, background: mark.gauge }} />
+        )}
+      </span>
+    );
   };
 
   const dayChip = (date: Date, key: string | undefined, mark: DayKcal, logged: boolean) => {
@@ -856,7 +903,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           spacing={3}
           style={{
             width: key === undefined ? 52 : 46,
-            height: 66,
+            height: 76,
             paddingLeft: 2,
             paddingRight: 2,
             justifyContent: "center",
@@ -875,6 +922,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           <span aria-hidden style={{ ...slFixed(11, SL.Weight.semibold), ...slNumerals, color: mark.ink, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "clip", maxWidth: "100%" }}>
             {mark.text}
           </span>
+          {dayGauge(mark)}
         </VStack>
       </SLPress>
     );

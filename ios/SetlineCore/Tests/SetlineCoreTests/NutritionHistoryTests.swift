@@ -35,11 +35,23 @@ final class NutritionHistoryTests: XCTestCase {
 
     func testAveragesCountOnlyLoggedDays() {
         let history = NutritionHistory.make(
-            entries: [entry(1, kcal: 2500, protein: 160, carbs: 300), entry(3, kcal: 2200, protein: 140, carbs: 300)],
+            entries: [entry(1, kcal: 2660, protein: 160, carbs: 300), entry(3, kcal: 2200, protein: 140, carbs: 300)],
             targets: targets, days: 7, before: today, calendar: calendar)
-        XCTAssertEqual(history.averageCalories ?? 0, 2350, accuracy: 0.1)
-        XCTAssertEqual(history.averageGap, -350)
+        XCTAssertEqual(history.averageCalories ?? 0, 2430, accuracy: 0.1)
+        XCTAssertEqual(history.averageGap, -270)
         XCTAssertEqual(history.daysOnCalories, 1)
         XCTAssertEqual(history.daysProteinHit, 1)
+    }
+
+    func testOnTheKcalGoalMeansWithin100EitherWay() {
+        let history = NutritionHistory.make(
+            entries: [entry(1, kcal: 2800, protein: 160, carbs: 330), entry(2, kcal: 2801, protein: 160, carbs: 330),
+                      entry(3, kcal: 2600, protein: 160, carbs: 330), entry(4, kcal: 2599, protein: 160, carbs: 330)],
+            targets: targets, days: 7, before: today, calendar: calendar)
+        XCTAssertEqual(history.days[0].flags, [])
+        XCTAssertEqual(history.days[1].flags, [.overCalories])
+        XCTAssertEqual(history.days[2].flags, [])
+        XCTAssertEqual(history.days[3].flags, [.underCalories])
+        XCTAssertEqual(history.daysOnCalories, 2)
     }
 }

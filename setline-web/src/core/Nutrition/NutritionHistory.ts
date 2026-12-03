@@ -35,7 +35,7 @@ export const NutritionHistory_Day = {
   isLogged(self: NutritionHistory_Day): boolean {
     return self.summary.entries.length !== 0;
   },
-  /** Calories within 10 % of the target and protein at 90 % or more. */
+  /** Calories within 100 kcal of the target and protein at 90 % or more. */
   onTarget(self: NutritionHistory_Day): boolean {
     return NutritionHistory_Day.isLogged(self) && NutritionDay.hasTarget(self.summary) && self.flags.length === 0;
   },
@@ -55,6 +55,9 @@ export interface NutritionHistory {
 }
 
 export const NutritionHistory = {
+  /** How far a day may land from its kcal goal, either way, and still be on it: 100 kcal, a snack's worth. */
+  calorieBand: 100,
+
   logged(self: NutritionHistory): NutritionHistory_Day[] {
     return self.days.filter(NutritionHistory_Day.isLogged);
   },
@@ -107,9 +110,9 @@ export const NutritionHistory = {
     if (day.entries.length === 0 || targets === undefined) return [];
     const flags: NutritionHistory_Flag[] = [];
     if (targets.calories > 0) {
-      const ratio = day.calories / targets.calories;
-      if (ratio > 1.1) flags.push("overCalories");
-      if (ratio < 0.9) flags.push("underCalories");
+      const gap = day.calories - targets.calories;
+      if (gap > NutritionHistory.calorieBand) flags.push("overCalories");
+      if (gap < -NutritionHistory.calorieBand) flags.push("underCalories");
     }
     if (targets.protein > 0 && day.protein < 0.9 * targets.protein) flags.push("lowProtein");
     if (targets.carbs > 0 && day.carbs < 0.7 * targets.carbs) flags.push("lowCarbs");
