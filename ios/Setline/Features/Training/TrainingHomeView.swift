@@ -205,9 +205,11 @@ struct TrainingHomeView: View {
                     }
                 }, onDelete: nil, onClose: { sheet = nil })
             case .freestyle:
-                // The first machine you walk up to; the rest are added in the session.
+                // The first machine you walk up to; the rest are added in the
+                // session. Today's plan, if it has one, is at the top.
+                let rows = ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises)
                 ExercisePickerSheet(
-                    rows: ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises),
+                    rows: rows,
                     selected: nil,
                     onPick: { row in
                         let first = CustomWorkout(id: Freestyle.dayID, name: "Freestyle",
@@ -218,7 +220,14 @@ struct TrainingHomeView: View {
                         Task { await app.setFavorite(exerciseID: row.exerciseID, isFavorite: !row.isFavorite) }
                     },
                     onClose: { sheet = nil },
-                    adds: true
+                    adds: true,
+                    suggestions: ExerciseSuggestions.make(
+                        rows: rows,
+                        planned: app.todayDay?.exercises.map(\.exerciseID) ?? [],
+                        workout: [],
+                        similarTo: [],
+                        alternatives: { _ in [] }
+                    )
                 )
             case .editWorkout(let workout):
                 CustomWorkoutBuilder(workout: workout, onSave: { saved, start in

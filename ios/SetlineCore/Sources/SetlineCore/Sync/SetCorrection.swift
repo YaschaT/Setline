@@ -157,4 +157,55 @@ public extension TrainingSession {
         }
         return copy
     }
+
+    /// Exercises done that day but not logged at the time, put after the ones
+    /// already there, each with its sets numbered from one.
+    ///
+    /// An exercise the session's own workout planned, and that the session
+    /// didn't hold, is the planned work done late: its working sets, up to as
+    /// many as were planned, are planned sets, so "14 of 17 sets" becomes
+    /// "17 of 17". Any beyond those, and every set of an exercise the plan
+    /// didn't have, are extra, as every set added afterwards is. The count
+    /// never passes what the session planned, and a session that never
+    /// counted its sets keeps its percentage.
+    func appending(_ added: [ExerciseResult], planned: [PlannedExercise]) -> TrainingSession {
+        var copy = self
+        let placed = addedResults(added, planned: planned).filter { !$0.sets.isEmpty }
+        let done = placed.reduce(0) { total, result in total + result.sets.filter { $0.origin == .prescribed }.count }
+        copy.results += placed
+        if done > 0, let plannedCount = plannedSetCount, let completed = completedSetCount, plannedCount > 0 {
+            let total = min(plannedCount, completed + done)
+            copy.completedSetCount = total
+            copy.completion = min(100, Int(Double(total) / Double(plannedCount) * 100))
+        }
+        return copy
+    }
+
+    /// Exercises added afterwards as `appending` stores them, one for each,
+    /// in order: sets numbered from one, planned or extra. One without sets
+    /// comes back as it is and stands for nothing. While a workout is being
+    /// edited, this is what its added exercises will read once saved.
+    func addedResults(_ added: [ExerciseResult], planned: [PlannedExercise]) -> [ExerciseResult] {
+        var held = Set(ExerciseSuggestions.held(in: self).map(ExerciseSuggestions.canonical))
+        return added.map { result in
+            guard !result.sets.isEmpty else { return result }
+            let key = ExerciseSuggestions.canonical(result.exerciseID)
+            let plan = held.contains(key) ? nil : planned.first { ExerciseSuggestions.canonical($0.exerciseID) == key }
+            held.insert(key)
+            var owed = plan?.sets.count ?? 0
+            var placed = result
+            placed.sets = result.sets.enumerated().map { position, set in
+                var set = set
+                set.index = position
+                if !set.isWarmup, owed > 0 {
+                    set.origin = .prescribed
+                    owed -= 1
+                } else {
+                    set.origin = .sessionAdded
+                }
+                return set
+            }
+            return placed
+        }
+    }
 }

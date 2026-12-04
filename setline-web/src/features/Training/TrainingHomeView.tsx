@@ -45,6 +45,7 @@ import { HistorySheet, QuickProgressCard } from "./QuickProgressCard";
 import { NextBadgeCard } from "./StreakHero";
 import { CustomWorkoutBuilder, Freestyle, WorkoutChooserSheet } from "./WorkoutChooser";
 import { ExercisePickerSheet } from "../Progress/ExercisePickerSheet";
+import { ExerciseSuggestions } from "../../core/Progress/ExerciseSuggestions";
 import { ExercisePicker, type ExercisePicker_Row } from "../../core/Progress/ExercisePicker";
 import { PlansSheet } from "./PlansSheet";
 import { CustomWorkout, CustomWorkout_Item } from "../../core/Domain/CustomWorkout";
@@ -1566,11 +1567,13 @@ export function TrainingHomeView({
             onClose={() => setSheet(undefined)}
           />
         );
-      case "freestyle":
-        // The first machine you walk up to; the rest are added in the session.
+      case "freestyle": {
+        // The first machine you walk up to; the rest are added in the
+        // session. Today's plan, if it has one, is at the top.
+        const rows = ExercisePicker.rowsSessions({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises });
         return (
           <ExercisePickerSheet
-            rows={ExercisePicker.rowsSessions({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises })}
+            rows={rows}
             selected={undefined}
             onPick={(row: ExercisePicker_Row) => {
               const first = CustomWorkout.make({ id: Freestyle.dayID, name: "Freestyle", items: [CustomWorkout_Item.make({ exerciseID: row.exerciseID })] });
@@ -1579,8 +1582,16 @@ export function TrainingHomeView({
             onStar={(row: ExercisePicker_Row) => void app.setFavorite({ exerciseID: row.exerciseID, isFavorite: !row.isFavorite })}
             onClose={() => setSheet(undefined)}
             adds
+            suggestions={ExerciseSuggestions.make({
+              rows,
+              planned: app.todayDay?.exercises.map((e) => e.exerciseID) ?? [],
+              workout: [],
+              similarTo: [],
+              alternatives: () => [],
+            })}
           />
         );
+      }
       case "editWorkout": {
         const workout = presented.value;
         return (

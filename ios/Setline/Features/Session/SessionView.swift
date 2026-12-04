@@ -246,8 +246,9 @@ struct SessionView: View {
         }
         .sheet(isPresented: $showsPlates) { platesForNextSet }
         .sheet(isPresented: $addingExercise) {
+            let rows = ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises)
             ExercisePickerSheet(
-                rows: ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises),
+                rows: rows,
                 selected: nil,
                 onPick: { row in
                     addingExercise = false
@@ -259,7 +260,9 @@ struct SessionView: View {
                     Task { await app.setFavorite(exerciseID: row.exerciseID, isFavorite: !row.isFavorite) }
                 },
                 onClose: { addingExercise = false },
-                adds: true
+                adds: true,
+                suggestions: addSuggestions(rows: rows),
+                plannedTitle: runner.isLoggedAfterwards ? "PLANNED THAT DAY" : "PLANNED TODAY"
             )
         }
         .alert(
@@ -596,6 +599,29 @@ struct SessionView: View {
                 .id(runner.current.exercise.id)
             }
         }
+    }
+
+    /// What the adding picker offers first: what the day planned that the
+    /// workout doesn't hold yet — the day's own plan, for a freestyle
+    /// workout — then exercises like the one on screen and the rest of it.
+    private func addSuggestions(rows: [ExercisePicker.Row]) -> ExerciseSuggestions.Lists {
+        let workout = runner.slots.flatMap { slot in
+            [slot.model.plan.exerciseID, slot.model.active.exerciseID] + slot.model.preserved.map(\.exerciseID)
+        }
+        let day = runner.day.id == Freestyle.dayID
+            ? ExerciseSuggestions.scheduledDay(on: runner.startedAt, plan: app.schedulePlan, overrides: app.scheduleOverrides)
+            : runner.day
+        let missing = ExerciseSuggestions.missing(planned: day?.exercises.map(\.exerciseID) ?? [], workout: workout)
+        let excluded = runner.sessionExerciseIDs
+        return ExerciseSuggestions.make(
+            rows: rows,
+            planned: missing,
+            workout: workout,
+            similarTo: [ExerciseSuggestions.Source(exerciseID: runner.current.exercise.id, name: runner.current.exercise.name)]
+                + runner.slots.map { ExerciseSuggestions.Source(exerciseID: $0.model.active.exerciseID, name: $0.model.active.exerciseName) }
+                + missing.map { ExerciseSuggestions.Source(exerciseID: $0, name: app.exercise($0).name) },
+            alternatives: { app.alternatives(for: $0, occupied: false, excluding: excluded).map(\.exercise.id) }
+        )
     }
 
     /// The two ways off the plan for this exercise, each saying what it

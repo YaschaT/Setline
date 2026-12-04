@@ -1,6 +1,17 @@
 {
   "notes": [
     {
+      "id": "2026-12-04-2",
+      "date": "2026-12-04",
+      "title": "Add exercises afterwards",
+      "items": [
+        "Forgot to log an exercise? Open a past workout, tap Edit, then “Add exercise”, and log its sets the way you correct one.",
+        "The list starts with what your plan had that day that you didn't log, then exercises like the ones you did. Search still finds every exercise.",
+        "An added exercise counts in that workout's volume, records and medals. One your plan had also counts toward its sets.",
+        "Adding an exercise during a workout or in Freestyle shows today's plan and similar exercises first too."
+      ]
+    },
+    {
       "id": "2026-12-04",
       "date": "2026-12-04",
       "title": "One feed for everyone",

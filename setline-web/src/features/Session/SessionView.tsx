@@ -52,6 +52,7 @@ import { WeekPlan } from "../../core/Engine/WeekPlan";
 import { type SetRowPresentation, SetRowPresenter } from "../../core/Engine/SetRowPresentation";
 import { WarmupPlanner } from "../../core/Engine/WarmupPlanner";
 import { ExercisePicker, type ExercisePicker_Row } from "../../core/Progress/ExercisePicker";
+import { ExerciseSuggestions, ExerciseSuggestions_Source, type ExerciseSuggestions_Lists } from "../../core/Progress/ExerciseSuggestions";
 import type { PainFlag } from "../../core/Domain/PainFlag";
 import { closedRange } from "../../core/Support/range";
 import { isSameDay } from "../../core/Support/calendar";
@@ -548,6 +549,39 @@ export function SessionView(p: {
       {navArrow("chevron.right", "Next exercise", runner.nextSlotIndex !== undefined, () => runner.advance())}
     </HStack>
   );
+
+  /**
+   * What the adding picker offers first: what the day planned that the workout doesn't hold yet — the day's own
+   * plan, for a freestyle workout — then exercises like the one on screen and the rest of it.
+   */
+  const addSuggestions = (rows: ExercisePicker_Row[]): ExerciseSuggestions_Lists => {
+    const workout = runner.slots.flatMap((slot) => [
+      slot.model.plan.exerciseID,
+      slot.model.active.exerciseID,
+      ...slot.model.preserved.map((r) => r.exerciseID),
+    ]);
+    const day =
+      runner.day.id === Freestyle.dayID
+        ? ExerciseSuggestions.scheduledDay({ on: runner.startedAt, plan: app.schedulePlan, overrides: app.scheduleOverrides })
+        : runner.day;
+    const missing = ExerciseSuggestions.missing({ planned: day?.exercises.map((e) => e.exerciseID) ?? [], workout });
+    const excluded = runner.sessionExerciseIDs;
+    return ExerciseSuggestions.make({
+      rows,
+      planned: missing,
+      workout,
+      similarTo: [
+        ExerciseSuggestions_Source.make({ exerciseID: current.exercise.id, name: current.exercise.name }),
+        ...runner.slots.map((slot) => ExerciseSuggestions_Source.make({ exerciseID: slot.model.active.exerciseID, name: slot.model.active.exerciseName })),
+        ...missing.map((id) => ExerciseSuggestions_Source.make({ exerciseID: id, name: app.exercise(id).name })),
+      ],
+      alternatives: (id) => app.alternatives({ for: id, occupied: false, excluding: excluded }).map((a) => a.exercise.id),
+    });
+  };
+
+  const addRows = addingExercise
+    ? ExercisePicker.rowsSessions({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises })
+    : [];
 
   const freestyle = runner.day.id === Freestyle.dayID;
 
@@ -2002,7 +2036,7 @@ export function SessionView(p: {
       <Sheet isPresented={addingExercise} onDismiss={() => setAddingExercise(false)}>
         {addingExercise && (
           <ExercisePickerSheet
-            rows={ExercisePicker.rowsSessions({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises })}
+            rows={addRows}
             selected={undefined}
             onPick={(row: ExercisePicker_Row) => {
               setAddingExercise(false);
@@ -2013,6 +2047,8 @@ export function SessionView(p: {
             onStar={(row: ExercisePicker_Row) => void app.setFavorite({ exerciseID: row.exerciseID, isFavorite: !row.isFavorite })}
             onClose={() => setAddingExercise(false)}
             adds
+            suggestions={addSuggestions(addRows)}
+            plannedTitle={runner.isLoggedAfterwards ? "PLANNED THAT DAY" : "PLANNED TODAY"}
           />
         )}
       </Sheet>

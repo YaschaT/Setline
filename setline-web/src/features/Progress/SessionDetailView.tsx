@@ -13,6 +13,7 @@ import { SFSymbol } from "../../design/SFSymbol";
 import { colorOpacity } from "../../design/SetlineTokens";
 import { DashedBorder } from "../../design/support";
 import { SLGlyph } from "../../design/components/SLGlyph";
+import { SLPress } from "../../design/components/SLPress";
 import { SLMedal, SLMedalRow } from "../../design/components/SLMedal";
 import { SLEyebrow, SLHairline, slBody, slDisplay, slHitTarget, slLead, slMeta, slTitle } from "../../design/components/SLText";
 import { SLValueRow } from "../../design/components/SLValueRow";
@@ -25,9 +26,10 @@ import { ExerciseHistory } from "../../core/Engine/ExerciseHistory";
 import { NumberDisplay } from "../../core/Engine/NumberDisplay";
 import { RecordsEngine } from "../../core/Engine/RecordsEngine";
 import { WeekPlan } from "../../core/Engine/WeekPlan";
-import { ExercisePicker } from "../../core/Progress/ExercisePicker";
+import { ExercisePicker, type ExercisePicker_Row } from "../../core/Progress/ExercisePicker";
+import { ExerciseSuggestions, ExerciseSuggestions_Source, type ExerciseSuggestions_Lists } from "../../core/Progress/ExerciseSuggestions";
 import { Medals } from "../../core/Progress/Medals";
-import { SetAddition, SetCorrection, SetRemoval } from "../../core/Sync/SetCorrection";
+import { SetAddition, SetCorrection, SetRemoval, TrainingSession_addedResults, TrainingSession_appending } from "../../core/Sync/SetCorrection";
 import { dec, deepEqual, maxBy, rounded } from "../../core/Support/swift";
 import { DurationRow } from "../Session/DurationRow";
 import { PostComposerView } from "../Friends/PostComposerView";
@@ -66,6 +68,10 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
   const [durationDraft, setDurationDraft] = useState<number | undefined>(undefined);
   /** The exercise whose identity is being changed. */
   const [pickingExercise, setPickingExercise] = useState<number | undefined>(undefined);
+  /** The picker for an exercise done that day but not logged. */
+  const [addingExercise, setAddingExercise] = useState(false);
+  /** An exercise just added whose first set hasn't been confirmed: closing that set's sheet takes the exercise back out. */
+  const [freshResult, setFreshResult] = useState<number | undefined>(undefined);
   /** The share picture, drawn when the page opens. */
   const [shareImage, setShareImage] = useState<Blob | undefined>(undefined);
   const lastCorrecting = useRef<Target | undefined>(undefined);
@@ -166,21 +172,102 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
     setCorrecting({ resultIndex, setIndex: set.index });
   };
 
+  /**
+   * What the picker offers first: what the day planned that the workout doesn't hold, then exercises like the ones
+   * it holds — like the planned ones first, since those are what was likely done instead.
+   */
+  const suggestions = (s: TrainingSession, rows: ExercisePicker_Row[]): ExerciseSuggestions_Lists => {
+    const held = draft.flatMap((result) => [
+      result.exerciseID,
+      ...result.sets.flatMap((set) => (set.substitutedFrom !== undefined ? [set.substitutedFrom] : [])),
+    ]);
+    const day = ExerciseSuggestions.plannedDay({ for: s, plan: app.schedulePlan, overrides: app.scheduleOverrides });
+    const missing = ExerciseSuggestions.missing({ planned: day?.exercises.map((e) => e.exerciseID) ?? [], workout: held });
+    const excluded = new Set(held);
+    return ExerciseSuggestions.make({
+      rows,
+      planned: missing,
+      workout: held,
+      similarTo: [
+        ...missing.map((id) => ExerciseSuggestions_Source.make({ exerciseID: id, name: app.exercise(id).name })),
+        ...draft.map((r) => ExerciseSuggestions_Source.make({ exerciseID: r.exerciseID, name: r.name })),
+      ],
+      alternatives: (id) => app.alternatives({ for: id, occupied: false, excluding: excluded }).map((a) => a.exercise.id),
+    });
+  };
+
+  /**
+   * An exercise done that day but not logged: it goes last with one set, from the last time it was done, opened
+   * straight away. One the workout already holds gets another set instead of a second copy.
+   */
+  const add = (row: ExercisePicker_Row) => {
+    if (session === undefined) return;
+    const key = ExerciseSuggestions.canonical(row.exerciseID);
+    const existing = draft.findIndex((r) => ExerciseSuggestions.canonical(r.exerciseID) === key);
+    if (existing !== -1) return addSet(existing);
+    const planned = ExerciseSuggestions.plannedDay({ for: session, plan: app.schedulePlan, overrides: app.scheduleOverrides })?.exercises.find(
+      (e) => ExerciseSuggestions.canonical(e.exerciseID) === key,
+    );
+    const set = ExerciseSuggestions.firstSet({ exerciseID: row.exerciseID, planned, sessions: app.sessions, before: session.date });
+    setDraft([...draft, { exerciseID: row.exerciseID, name: row.name, sets: [set], note: "" }]);
+    setFreshResult(draft.length);
+    setCorrecting({ resultIndex: draft.length, setIndex: 0 });
+  };
+
+  /** The first set of an added exercise was closed rather than confirmed: nothing was logged, so the exercise goes again. */
+  const dropUnconfirmedExercise = () => {
+    const fresh = freshResult;
+    if (fresh === undefined) return;
+    setFreshResult(undefined);
+    if (fresh !== draft.length - 1) return;
+    setRemoved((r) => new Set([...r].filter((id) => !id.startsWith(`${fresh}-`))));
+    setDraft(draft.slice(0, -1));
+  };
+
+  const closeCorrection = () => {
+    setCorrecting(undefined);
+    dropUnconfirmedExercise();
+  };
+
+  /** The draft as saving keeps it: each exercise's sets without the ones taken out, numbered again; an exercise left without sets is undefined. */
+  const keptDraft = (): (ExerciseResult | undefined)[] =>
+    draft.map((result, resultIndex) => {
+      const sets = visibleSets(result, resultIndex).map((entry, position) => ({ ...entry.set, index: position }));
+      return sets.length === 0 ? undefined : { ...result, sets };
+    });
+
+  const present = (list: (ExerciseResult | undefined)[]) => list.flatMap((r) => (r === undefined ? [] : [r]));
+
+  /** The exercises the session's own workout planned, which added ones count against. */
+  const ownPlan = (stored: TrainingSession) => ExerciseSuggestions.ownDay({ for: stored, plan: app.schedulePlan })?.exercises ?? [];
+
+  /** While editing, each added exercise as saving will store it, by its place in the draft: a planned one's sets read as planned, not "extra". */
+  const addedAsSaved = (stored: TrainingSession): Map<number, ExerciseResult> => {
+    if (!editing || draft.length <= stored.results.length) return new Map();
+    const kept = keptDraft();
+    const base: TrainingSession = { ...stored, results: present(kept.slice(0, stored.results.length)) };
+    const places = draft.map((_, index) => index).slice(stored.results.length);
+    const added = places.map((index) => kept[index] ?? { ...draft[index], sets: [] });
+    const placed = TrainingSession_addedResults(base, added, { planned: ownPlan(stored) });
+    return new Map(places.map((place, i) => [place, placed[i]]));
+  };
+
+  /** A set as the list shows it: an added exercise's set says what saving will make of it. */
+  const shown = (set: LoggedSet, asSaved: ExerciseResult | undefined, position: number): LoggedSet => {
+    const saved = asSaved?.sets[position];
+    return saved === undefined ? set : { ...set, origin: saved.origin };
+  };
+
   /** A new name or a different exercise: the session as the screen shows it, written whole. */
   const saveWhole = (stored: TrainingSession) => {
     let updated: TrainingSession = { ...stored };
     const typed = titleDraft.trim();
     if (typed.length > 0) updated = { ...updated, dayLabel: [...typed].slice(0, 60).join("") };
     if (durationDraft !== undefined) updated = { ...updated, durationSeconds: durationDraft * 60 };
-    updated = {
-      ...updated,
-      results: draft.flatMap((result, resultIndex) => {
-        const sets = result.sets
-          .filter((_, offset) => !removed.has(targetID({ resultIndex, setIndex: offset })))
-          .map((set, position) => ({ ...set, index: position }));
-        return sets.length === 0 ? [] : [{ ...result, sets }];
-      }),
-    };
+    const kept = keptDraft();
+    // Exercises past the stored ones were added afterwards: the ones the workout planned count toward its sets.
+    updated = { ...updated, results: present(kept.slice(0, stored.results.length)) };
+    updated = TrainingSession_appending(updated, present(kept.slice(stored.results.length)), { planned: ownPlan(stored) });
     // Stored exercises that are no longer there as themselves: their sets go, back to front.
     const removals: SetRemoval[] = [];
     const seen = new Map<string, number>();
@@ -542,7 +629,8 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
     );
   };
 
-  const block = (result: ExerciseResult, resultIndex: number, s: TrainingSession) => {
+  /** asSaved: an added exercise as saving will store it, which says whether its sets are planned or extra. */
+  const block = (result: ExerciseResult, resultIndex: number, s: TrainingSession, asSaved?: ExerciseResult) => {
     // Records are judged against what came before that day, never against sessions logged since.
     const history = ExerciseHistory.build({ exerciseID: result.exerciseID, modifiers: result.sets[0]?.modifiers ?? SetModifiers.none, from: app.sessions, before: s.date });
     const medal = editing ? undefined : medals.find((m) => m.exerciseID === result.exerciseID);
@@ -571,7 +659,7 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
 
         {visible.map((entry, position) =>
           row(
-            entry.set,
+            shown(entry.set, asSaved, position),
             position + 1,
             RecordsEngine.isLoadPR({ set: entry.set, history, earlierInSession: result.sets.slice(0, entry.index) }),
             { resultIndex, setIndex: entry.index },
@@ -598,18 +686,35 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
     );
   };
 
-  const exercises = (s: TrainingSession) => (
-    <VStack alignment="leading" spacing={SL.Space.s4} style={{ paddingTop: SL.Space.s5, alignSelf: "stretch" }}>
-      {results.map((result, index) =>
-        editing || visibleSets(result, index).length > 0 ? (
-          <Fragment key={index}>
-            {block(result, index, s)}
-            {index < results.length - 1 && <SLHairline />}
-          </Fragment>
-        ) : null,
-      )}
-    </VStack>
+  /** An exercise done that day but not logged. Neutral: Save is this screen's one main action. */
+  const addExerciseButton = (
+    <div style={{ paddingTop: SL.Space.s5, alignSelf: "stretch", display: "flex", flexDirection: "column" }}>
+      <SLPress scale={0.98} onPress={() => setAddingExercise(true)} style={{ alignSelf: "stretch" }}>
+        <HStack spacing={SL.Space.s2} style={{ justifyContent: "center", minHeight: SL.Space.hitMin, background: SL.Surface.raised2, borderRadius: SL.Radius.md }}>
+          <SFSymbol name="plus" size={14} weight={700} color={SL.Ink.primary} />
+          <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} color={SL.Ink.primary}>
+            Add exercise
+          </Text>
+        </HStack>
+      </SLPress>
+    </div>
   );
+
+  const exercises = (s: TrainingSession) => {
+    const asSaved = addedAsSaved(s);
+    return (
+      <VStack alignment="leading" spacing={SL.Space.s4} style={{ paddingTop: SL.Space.s5, alignSelf: "stretch" }}>
+        {results.map((result, index) =>
+          editing || visibleSets(result, index).length > 0 ? (
+            <Fragment key={index}>
+              {block(result, index, s, asSaved.get(index))}
+              {index < results.length - 1 && <SLHairline />}
+            </Fragment>
+          ) : null,
+        )}
+      </VStack>
+    );
+  };
 
   // MARK: - Correcting
 
@@ -626,14 +731,16 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
         original={result.sets[target.setIndex]}
         onApply={(corrected) => {
           setDraft(draft.map((r, i) => (i === target.resultIndex ? { ...r, sets: r.sets.map((x, j) => (j === target.setIndex ? corrected : x)) } : r)));
+          if (freshResult === target.resultIndex) setFreshResult(undefined);
           setCorrecting(undefined);
         }}
         onDelete={() => {
           setCorrecting(undefined);
           if (remainingSetCount <= 1) setConfirmsLastSet(target);
           else remove(target);
+          dropUnconfirmedExercise();
         }}
-        onClose={() => setCorrecting(undefined)}
+        onClose={closeCorrection}
       />
     );
   };
@@ -650,6 +757,7 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
           <VStack alignment="leading" spacing={0} style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s12 }}>
             {summary(session)}
             {exercises(session)}
+            {editing && addExerciseButton}
             <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.meta }), paddingTop: SL.Space.s5 }}>
               Saved as you did it. Changes to your plan don't affect this session.
             </Text>
@@ -679,7 +787,7 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
         </>
       )}
 
-      <Sheet isPresented={correcting !== undefined} onDismiss={() => setCorrecting(undefined)}>
+      <Sheet isPresented={correcting !== undefined} onDismiss={closeCorrection}>
         {lastCorrecting.current !== undefined && <div style={sheetBody}>{correctionSheet(lastCorrecting.current)}</div>}
       </Sheet>
 
@@ -699,6 +807,31 @@ export function SessionDetailView({ sessionID, onClose }: { sessionID: string; o
               onStar={(picked) => void app.setFavorite({ exerciseID: picked.exerciseID, isFavorite: !picked.isFavorite })}
               onClose={() => setPickingExercise(undefined)}
             />
+          </div>
+        )}
+      </Sheet>
+
+      <Sheet isPresented={addingExercise} onDismiss={() => setAddingExercise(false)}>
+        {addingExercise && session !== undefined && (
+          <div style={sheetBody}>
+            {(() => {
+              const rows = ExercisePicker.rowsSessions({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises });
+              return (
+                <ExercisePickerSheet
+                  rows={rows}
+                  selected={undefined}
+                  onPick={(picked) => {
+                    setAddingExercise(false);
+                    add(picked);
+                  }}
+                  onStar={(picked) => void app.setFavorite({ exerciseID: picked.exerciseID, isFavorite: !picked.isFavorite })}
+                  onClose={() => setAddingExercise(false)}
+                  adds
+                  suggestions={suggestions(session, rows)}
+                  plannedTitle="PLANNED, NOT LOGGED"
+                />
+              );
+            })()}
           </div>
         )}
       </Sheet>

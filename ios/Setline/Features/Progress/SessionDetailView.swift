@@ -47,6 +47,14 @@ struct SessionDetailView: View {
     @State private var durationDraft: Int?
     /// The exercise whose identity is being changed.
     @State private var pickingExercise: Int?
+    /// The picker for an exercise done that day but not logged.
+    @State private var addingExercise = false
+    /// What that picker picked, added once it has gone so the set it opens
+    /// has the screen to itself.
+    @State private var picked: ExercisePicker.Row?
+    /// An exercise just added whose first set hasn't been confirmed: closing
+    /// that set's sheet takes the exercise back out.
+    @State private var freshResult: Int?
 
     /// Which set the correction sheet is open on.
     private struct Target: Identifiable {
@@ -118,6 +126,7 @@ struct SessionDetailView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             summary(session)
                             exercises(session)
+                            if editing { addExerciseButton }
                             Text("Saved as you did it. Changes to your plan don't affect this session.")
                                 .slMeta()
                                 .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.meta)
@@ -160,7 +169,32 @@ struct SessionDetailView: View {
                 }
             }
         }
-        .sheet(item: $correcting) { target in correctionSheet(target) }
+        .sheet(item: $correcting, onDismiss: dropUnconfirmedExercise) { target in correctionSheet(target) }
+        .sheet(isPresented: $addingExercise, onDismiss: {
+            if let row = picked {
+                picked = nil
+                add(row)
+            }
+        }) {
+            if let session {
+                let rows = ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises)
+                ExercisePickerSheet(
+                    rows: rows,
+                    selected: nil,
+                    onPick: { row in
+                        picked = row
+                        addingExercise = false
+                    },
+                    onStar: { row in
+                        Task { await app.setFavorite(exerciseID: row.exerciseID, isFavorite: !row.isFavorite) }
+                    },
+                    onClose: { addingExercise = false },
+                    adds: true,
+                    suggestions: suggestions(for: session, rows: rows),
+                    plannedTitle: "PLANNED, NOT LOGGED"
+                )
+            }
+        }
         .sheet(isPresented: Binding(get: { pickingExercise != nil }, set: { if !$0 { pickingExercise = nil } })) {
             ExercisePickerSheet(
                 rows: ExercisePicker.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises),
@@ -443,9 +477,10 @@ struct SessionDetailView: View {
 
     private func exercises(_ session: TrainingSession) -> some View {
         VStack(alignment: .leading, spacing: SL.Space.s4) {
+            let asSaved = addedAsSaved(session)
             ForEach(Array(results.enumerated()), id: \.offset) { index, result in
                 if editing || !visibleSets(of: result, at: index).isEmpty {
-                    block(result, at: index, in: session)
+                    block(result, at: index, in: session, asSaved: asSaved[index])
                     if index < results.count - 1 { SLHairline() }
                 }
             }
@@ -453,7 +488,34 @@ struct SessionDetailView: View {
         .padding(.top, SL.Space.s5)
     }
 
-    private func block(_ result: ExerciseResult, at resultIndex: Int, in session: TrainingSession) -> some View {
+    /// An exercise done that day but not logged. Neutral: Save is this
+    /// screen's one main action.
+    private var addExerciseButton: some View {
+        Button { addingExercise = true } label: {
+            HStack(spacing: SL.Space.s2) {
+                Image(systemName: "plus").font(.system(size: 14, weight: .bold))
+                Text("Add exercise")
+            }
+            .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+            .foregroundStyle(SL.Ink.primary)
+            .frame(maxWidth: .infinity)
+            .frame(minHeight: SL.Space.hitMin)
+            .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
+            .contentShape(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous))
+        }
+        .buttonStyle(SLPressStyle(scale: 0.98))
+        .padding(.top, SL.Space.s5)
+        .accessibilityHint("An exercise you did that day but didn't log")
+    }
+
+    /// - asSaved: an added exercise as saving will store it, which says
+    ///   whether its sets are planned or extra.
+    private func block(
+        _ result: ExerciseResult,
+        at resultIndex: Int,
+        in session: TrainingSession,
+        asSaved: ExerciseResult? = nil
+    ) -> some View {
         // Records are judged against what came before that day, never against
         // sessions logged since.
         let history = ExerciseHistory.build(
@@ -495,7 +557,7 @@ struct SessionDetailView: View {
 
             ForEach(Array(visibleSets(of: result, at: resultIndex).enumerated()), id: \.element.index) { position, entry in
                 row(
-                    entry.set,
+                    shown(entry.set, asSaved: asSaved, at: position),
                     number: position + 1,
                     isRecord: RecordsEngine.isLoadPR(
                         set: entry.set,
@@ -549,6 +611,62 @@ struct SessionDetailView: View {
         set.substitutedFrom = last?.substitutedFrom
         withAnimation(.easeOut(duration: SL.Motion.fast)) { draft[resultIndex].sets.append(set) }
         correcting = Target(resultIndex: resultIndex, setIndex: set.index)
+    }
+
+    /// What the picker offers first: what the day planned that the workout
+    /// doesn't hold, then exercises like the ones it holds — like the planned
+    /// ones first, since those are what was likely done instead.
+    private func suggestions(for session: TrainingSession, rows: [ExercisePicker.Row]) -> ExerciseSuggestions.Lists {
+        let held = draft.flatMap { result in [result.exerciseID] + result.sets.compactMap(\.substitutedFrom) }
+        let day = ExerciseSuggestions.plannedDay(for: session, plan: app.schedulePlan, overrides: app.scheduleOverrides)
+        let missing = ExerciseSuggestions.missing(planned: day?.exercises.map(\.exerciseID) ?? [], workout: held)
+        let excluded = Set(held)
+        return ExerciseSuggestions.make(
+            rows: rows,
+            planned: missing,
+            workout: held,
+            similarTo: missing.map { ExerciseSuggestions.Source(exerciseID: $0, name: app.exercise($0).name) }
+                + draft.map { ExerciseSuggestions.Source(exerciseID: $0.exerciseID, name: $0.name) },
+            alternatives: { app.alternatives(for: $0, occupied: false, excluding: excluded).map(\.exercise.id) }
+        )
+    }
+
+    /// An exercise done that day but not logged: it goes last with one set,
+    /// from the last time it was done, opened straight away. One the workout
+    /// already holds gets another set instead of a second copy.
+    private func add(_ row: ExercisePicker.Row) {
+        guard let session else { return }
+        let key = ExerciseSuggestions.canonical(row.exerciseID)
+        if let index = draft.indices.first(where: { ExerciseSuggestions.canonical(draft[$0].exerciseID) == key }) {
+            return addSet(to: index)
+        }
+        let planned = ExerciseSuggestions.plannedDay(for: session, plan: app.schedulePlan, overrides: app.scheduleOverrides)?
+            .exercises.first { ExerciseSuggestions.canonical($0.exerciseID) == key }
+        let set = ExerciseSuggestions.firstSet(exerciseID: row.exerciseID, planned: planned, sessions: app.sessions, before: session.date)
+        withAnimation(.easeOut(duration: SL.Motion.fast)) {
+            draft.append(ExerciseResult(exerciseID: row.exerciseID, name: row.name, sets: [set]))
+        }
+        freshResult = draft.count - 1
+        correcting = Target(resultIndex: draft.count - 1, setIndex: 0)
+    }
+
+    /// The first set of an added exercise was closed rather than confirmed:
+    /// nothing was logged, so the exercise goes again.
+    private func dropUnconfirmedExercise() {
+        guard let fresh = freshResult else { return }
+        freshResult = nil
+        guard fresh == draft.count - 1 else { return }
+        removed = removed.filter { !$0.hasPrefix("\(fresh)-") }
+        withAnimation(.easeOut(duration: SL.Motion.fast)) { _ = draft.removeLast() }
+    }
+
+    /// A set as the list shows it: an added exercise's set says what saving
+    /// will make of it.
+    private func shown(_ set: LoggedSet, asSaved: ExerciseResult?, at position: Int) -> LoggedSet {
+        guard let saved = asSaved?.sets, saved.indices.contains(position) else { return set }
+        var set = set
+        set.origin = saved[position].origin
+        return set
     }
 
     @ViewBuilder
@@ -708,6 +826,7 @@ struct SessionDetailView: View {
                 original: result.sets[target.setIndex],
                 onApply: { corrected in
                     draft[target.resultIndex].sets[target.setIndex] = corrected
+                    if freshResult == target.resultIndex { freshResult = nil }
                     correcting = nil
                 },
                 onDelete: {
@@ -744,23 +863,50 @@ struct SessionDetailView: View {
     /// A new name or a different exercise: the session as the screen shows
     /// it, written whole. Sets taken out are gone, set numbers follow the
     /// rows, and an exercise left without sets is left out.
+    /// The draft as saving keeps it: each exercise's sets without the ones
+    /// taken out, numbered again; an exercise left without sets is nil.
+    private var keptDraft: [ExerciseResult?] {
+        draft.enumerated().map { resultIndex, result in
+            var kept = result
+            kept.sets = visibleSets(of: result, at: resultIndex).enumerated().map { position, entry in
+                var set = entry.set
+                set.index = position
+                return set
+            }
+            return kept.sets.isEmpty ? nil : kept
+        }
+    }
+
+    /// The exercises the session's own workout planned, which added ones
+    /// count against.
+    private func ownPlan(_ session: TrainingSession) -> [PlannedExercise] {
+        ExerciseSuggestions.ownDay(for: session, plan: app.schedulePlan)?.exercises ?? []
+    }
+
+    /// While editing, each added exercise as saving will store it, by its
+    /// place in the draft: a planned one's sets read as planned, not "extra".
+    private func addedAsSaved(_ session: TrainingSession) -> [Int: ExerciseResult] {
+        guard editing, draft.count > session.results.count else { return [:] }
+        let kept = keptDraft
+        var base = session
+        base.results = kept.prefix(session.results.count).compactMap { $0 }
+        let places = Array(draft.indices.dropFirst(session.results.count))
+        let added = places.map { index in
+            kept[index] ?? ExerciseResult(exerciseID: draft[index].exerciseID, name: draft[index].name, sets: [])
+        }
+        return Dictionary(uniqueKeysWithValues: zip(places, base.addedResults(added, planned: ownPlan(session))))
+    }
+
     private func saveWhole(_ session: TrainingSession) {
         var updated = session
         let typed = titleDraft.trimmingCharacters(in: .whitespaces)
         if !typed.isEmpty { updated.dayLabel = String(typed.prefix(60)) }
         if let durationDraft { updated.durationSeconds = durationDraft * 60 }
-        updated.results = draft.enumerated().compactMap { resultIndex, result in
-            var kept = result
-            kept.sets = result.sets.enumerated()
-                .filter { !removed.contains(Target(resultIndex: resultIndex, setIndex: $0.offset).id) }
-                .enumerated()
-                .map { position, entry in
-                    var set = entry.element
-                    set.index = position
-                    return set
-                }
-            return kept.sets.isEmpty ? nil : kept
-        }
+        let kept = keptDraft
+        // Exercises past the stored ones were added afterwards: the ones the
+        // workout planned count toward its sets.
+        updated.results = kept.prefix(session.results.count).compactMap { $0 }
+        updated = updated.appending(kept.dropFirst(session.results.count).compactMap { $0 }, planned: ownPlan(session))
         // Stored exercises that are no longer there as themselves: swapped for
         // another, or left without sets. Their sets go, back to front.
         var removals: [SetRemoval] = []

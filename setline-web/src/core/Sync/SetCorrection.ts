@@ -1,4 +1,5 @@
-import type { LoggedSet, TrainingSession } from "../Domain/Model";
+import type { ExerciseResult, LoggedSet, PlannedExercise, TrainingSession } from "../Domain/Model";
+import { ExerciseSuggestions } from "../Progress/ExerciseSuggestions";
 import type { JSONObject, JSONValue } from "../Legacy/JSONValue";
 import { JSONValue as JSON_ } from "../Legacy/JSONValue";
 import { decodeBool, decodeInt, decodeNumber, decodeString, KeyedContainer } from "../Support/codable";
@@ -239,4 +240,66 @@ export function TrainingSession_adding(self: TrainingSession, additions: SetAddi
     }
   }
   return { ...self, results };
+}
+
+/**
+ * `extension TrainingSession { func appending(_:planned:) }`.
+ *
+ * Exercises done that day but not logged at the time, put after the ones
+ * already there, each with its sets numbered from one.
+ *
+ * An exercise the session's own workout planned, and that the session
+ * didn't hold, is the planned work done late: its working sets, up to as
+ * many as were planned, are planned sets, so "14 of 17 sets" becomes
+ * "17 of 17". Any beyond those, and every set of an exercise the plan
+ * didn't have, are extra, as every set added afterwards is. The count
+ * never passes what the session planned, and a session that never
+ * counted its sets keeps its percentage.
+ */
+export function TrainingSession_appending(
+  self: TrainingSession,
+  added: ExerciseResult[],
+  a: { planned: PlannedExercise[] },
+): TrainingSession {
+  const placed = TrainingSession_addedResults(self, added, a).filter((result) => result.sets.length > 0);
+  const done = placed.reduce((total, result) => total + result.sets.filter((set) => set.origin === "prescribed").length, 0);
+  const copy: TrainingSession = { ...self, results: [...self.results, ...placed] };
+  const plannedCount = self.plannedSetCount;
+  const completed = self.completedSetCount;
+  if (done > 0 && plannedCount !== undefined && completed !== undefined && plannedCount > 0) {
+    const total = Math.min(plannedCount, completed + done);
+    copy.completedSetCount = total;
+    copy.completion = Math.min(100, Math.trunc((total / plannedCount) * 100));
+  }
+  return copy;
+}
+
+/**
+ * Exercises added afterwards as `appending` stores them, one for each,
+ * in order: sets numbered from one, planned or extra. One without sets
+ * comes back as it is and stands for nothing. While a workout is being
+ * edited, this is what its added exercises will read once saved.
+ */
+export function TrainingSession_addedResults(
+  self: TrainingSession,
+  added: ExerciseResult[],
+  a: { planned: PlannedExercise[] },
+): ExerciseResult[] {
+  const canonical = ExerciseSuggestions.canonical;
+  const held = new Set(ExerciseSuggestions.held({ in: self }).map(canonical));
+  return added.map((result) => {
+    if (result.sets.length === 0) return result;
+    const key = canonical(result.exerciseID);
+    const plan = held.has(key) ? undefined : a.planned.find((planned) => canonical(planned.exerciseID) === key);
+    held.add(key);
+    let owed = plan?.sets.length ?? 0;
+    const sets: LoggedSet[] = result.sets.map((set, position) => {
+      if (!set.isWarmup && owed > 0) {
+        owed -= 1;
+        return { ...set, index: position, origin: "prescribed" };
+      }
+      return { ...set, index: position, origin: "sessionAdded" };
+    });
+    return { ...result, sets };
+  });
 }

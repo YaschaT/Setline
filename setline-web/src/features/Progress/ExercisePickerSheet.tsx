@@ -19,6 +19,7 @@ import { SLHairline, slBody, slHitTarget, slLead, slMeta, slTitle } from "../../
 import { slLineHeight } from "../../design/SLDynamicType";
 import { useApp } from "../../data/AppState";
 import { ExercisePicker, ExercisePicker_Row } from "../../core/Progress/ExercisePicker";
+import { ExerciseSuggestions_Lists } from "../../core/Progress/ExerciseSuggestions";
 import { ExerciseLibrary_Entry } from "../../core/Catalog/ExerciseLibrary";
 import { ExerciseMedia } from "../../core/Catalog/ExerciseMedia";
 import { ExerciseLibraryStore } from "../../data/ExerciseLibraryStore";
@@ -35,6 +36,8 @@ export function ExercisePickerSheet({
   onStar,
   onClose,
   adds = false,
+  suggestions = ExerciseSuggestions_Lists.make(),
+  plannedTitle = "PLANNED TODAY",
 }: {
   rows: ExercisePicker_Row[];
   selected: string | undefined;
@@ -43,6 +46,10 @@ export function ExercisePickerSheet({
   onClose: () => void;
   /** Picking adds the exercise to a workout: each row says so with "+ Add" where the star would be, since a star read as the way to add it. */
   adds?: boolean;
+  /** What a workout being added to offers first: what the day planned that it doesn't hold yet, then exercises like the ones it does. */
+  suggestions?: ExerciseSuggestions_Lists;
+  /** The planned list's heading: whose plan, and when. */
+  plannedTitle?: string;
 }) {
   const app = useApp();
   const [group, setGroup] = useState<MuscleGroup | undefined>(undefined);
@@ -245,6 +252,17 @@ export function ExercisePickerSheet({
     const recent = ExercisePicker.recent({ in: rows });
     return (
       <>
+        {suggestions.planned.length > 0 &&
+          section(plannedTitle, 22, suggestions.planned.map((row) => card(row, standing(row))))}
+        {suggestions.similar.length > 0 &&
+          section(
+            "SIMILAR",
+            22,
+            suggestions.similar.map((similar) =>
+              card(similar.row, `${MuscleGroup.title(similar.row.group)} · like ${similar.like.toLowerCase()}`),
+            ),
+          )}
+
         {favorites.length === 0 && adds ? (
           recent.length > 0 && section("RECENT", 22, recent.map((row) => card(row, standing(row))))
         ) : favorites.length === 0 ? (

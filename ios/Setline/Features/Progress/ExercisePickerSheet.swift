@@ -26,6 +26,11 @@ struct ExercisePickerSheet: View {
     /// Picking adds the exercise to a workout: each row says so with "+ Add"
     /// where the star would be, since a star read as the way to add it.
     var adds = false
+    /// What a workout being added to offers first: what the day planned that
+    /// it doesn't hold yet, then exercises like the ones it does.
+    var suggestions = ExerciseSuggestions.Lists()
+    /// The planned list's heading: whose plan, and when.
+    var plannedTitle = "PLANNED TODAY"
 
     @State private var group: MuscleGroup?
     @State private var query = ""
@@ -189,6 +194,19 @@ struct ExercisePickerSheet: View {
 
     @ViewBuilder
     private var start: some View {
+        if !suggestions.planned.isEmpty {
+            section(plannedTitle, top: 22) {
+                ForEach(suggestions.planned) { row in card(row, detail: standing(row)) }
+            }
+        }
+        if !suggestions.similar.isEmpty {
+            section("SIMILAR", top: 22) {
+                ForEach(suggestions.similar) { similar in
+                    card(similar.row, detail: "\(similar.row.group.title) · like \(similar.like.lowercased())")
+                }
+            }
+        }
+
         let favorites = ExercisePicker.favorites(in: rows)
 
         if favorites.isEmpty, adds {
