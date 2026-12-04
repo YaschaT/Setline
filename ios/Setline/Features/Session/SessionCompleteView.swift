@@ -213,7 +213,7 @@ struct SessionCompleteView: View {
                         }
                     }
                     .buttonStyle(SLOutlineButtonStyle())
-                    .accessibilityHint("Saves the session, then lets you share it with friends")
+                    .accessibilityHint("Saves the session, then lets you post it")
                 }
                 Button { onSave(false) } label: { Text("Save session") }
                     .buttonStyle(SLPrimaryButtonStyle())

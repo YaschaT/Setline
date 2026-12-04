@@ -438,10 +438,10 @@ export function PostComposerView({ mode, onClose }: { mode: PostComposerView_Mod
     <div style={{ ...listCard, display: "flex", flexDirection: "column" }}>
       <SLRowButton onPress={() => setChoosingVisibility(true)}>
         <RowLabel
-          symbol={draft.visibility === "private" ? "lock.fill" : "person.2.fill"}
+          symbol={PostVisibility.symbol(draft.visibility)}
           lit={false}
           title="Who can see this"
-          detail={draft.visibility === "friends" && social.friends.length === 0 ? "Friends · only you for now" : PostVisibility.label(draft.visibility)}
+          detail={PostVisibility.label(draft.visibility)}
         />
       </SLRowButton>
     </div>
@@ -512,7 +512,6 @@ export function PostComposerView({ mode, onClose }: { mode: PostComposerView_Mod
       <Sheet isPresented={choosingVisibility} onDismiss={() => setChoosingVisibility(false)}>
         <VisibilitySheet
           selection={{ value: draft.visibility, set: (visibility) => update((d) => ({ ...d, visibility })) }}
-          friendCount={social.friends.length}
           onClose={() => setChoosingVisibility(false)}
         />
       </Sheet>
@@ -632,7 +631,7 @@ function DraftPhotoTile({ photo, state, onRetry = () => {}, onRemove }: { photo:
 
 // MARK: - Who can see this
 
-export function VisibilitySheet({ selection, friendCount, onClose }: { selection: Binding<PostVisibility>; friendCount: number; onClose: () => void }) {
+export function VisibilitySheet({ selection, onClose }: { selection: Binding<PostVisibility>; onClose: () => void }) {
   const option = (value: PostVisibility, symbol: string, detail: string) => {
     const isOn = selection.value === value;
     return (
@@ -666,30 +665,8 @@ export function VisibilitySheet({ selection, friendCount, onClose }: { selection
   return (
     <SLSheet title="Who can see this?" subtitle="You can change it after posting" onClose={onClose}>
       <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
-        {option("private", "lock.fill", "A private diary entry. Never shown to anyone.")}
-        {option("friends", "person.2.fill", "You and friends you accept — including friends you add later.")}
-        <div role="img" aria-label="Public, coming later" style={{ position: "relative", alignSelf: "stretch", padding: SL.Space.s3 }}>
-          <DashedBorder color={SL.Surface.hairlineStrong} radius={SL.Radius.lg} dash="4 4" />
-          <HStack spacing={SL.Space.s3}>
-            <div style={{ width: 40, height: 40, display: "grid", placeItems: "center", flexShrink: 0 }}>
-              <SFSymbol name="globe" size={16} weight={600} color={SL.Ink.tertiary} />
-            </div>
-            <VStack alignment="leading" spacing={2}>
-              <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.tertiary}>Public</Text>
-              <Text {...slMeta()} color={SL.Ink.tertiary}>Coming later</Text>
-            </VStack>
-            <Spacer />
-          </HStack>
-        </div>
-
-        {selection.value === "friends" && friendCount === 0 && (
-          <HStack alignment="top" spacing={SL.Space.s2} style={{ alignSelf: "stretch", padding: SL.Space.s3, background: SL.Signal.recoveryTint, borderRadius: SL.Radius.md }}>
-            <SFSymbol name="info.circle" size={17} color={SL.Signal.recovery} />
-            <Text {...slMeta()} color={colorOpacity(SL.Ink.primary, 0.85)}>
-              You have no friends on Setline yet, so for now only you will see this. Invite someone and they'll see your Friends posts too.
-            </Text>
-          </HStack>
-        )}
+        {option("friends", PostVisibility.symbol("friends"), "Anyone signed in to Setline, friend or not.")}
+        {option("private", PostVisibility.symbol("private"), "A private diary entry. Never shown to anyone.")}
 
         <SLPrimaryButton onPress={onClose} style={{ marginTop: SL.Space.s2 }}>Done</SLPrimaryButton>
       </VStack>
@@ -929,7 +906,7 @@ export function MusicSheet({ tracks, onClose }: { tracks: Binding<DraftTrack[]>;
         </VStack>
 
         <Text {...slMeta()} color={SL.Ink.secondary}>
-          Friends see the cover and can play a 30-second preview in Setline, or open the song in Spotify. Setline doesn't connect to your Spotify or Apple Music account.
+          People who see the post see the cover and can play a 30-second preview in Setline, or open the song in Spotify. Setline doesn't connect to your Spotify or Apple Music account.
         </Text>
 
         <SLPrimaryButton onPress={onClose}>Done</SLPrimaryButton>

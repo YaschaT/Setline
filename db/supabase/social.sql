@@ -10,7 +10,9 @@
 --     a friend can be found by username. Nothing else about an account is.
 --   * Friendship is two-way: one asks, the other accepts. Either can end it.
 --   * A post is a workout summary — never the log, body weight or photos —
---     and only its owner and the owner's accepted friends can see it.
+--     and every signed-in account can see it, unless its owner kept it
+--     private or one of the two blocked the other (since 2026-12; until
+--     then only the owner's accepted friends could).
 --   * Kudos can be given on a post you can see, once, and not on your own.
 --   * A block ends any friendship and stops new requests either way.
 --   * Reports can be written, never read back by clients.
@@ -251,7 +253,7 @@ create policy "file a report" on public.reports
 
 alter table public.posts add column if not exists visibility text not null default 'friends';
 alter table public.posts drop constraint if exists posts_visibility_check;
--- Public comes later (phase 2); the check widens then.
+-- 'friends' is the shared value: every signed-in account sees it since 2026-12 (see can_see_post).
 alter table public.posts add constraint posts_visibility_check
   check (visibility in ('private', 'friends'));
 alter table public.posts add column if not exists custom_title text;
@@ -268,23 +270,30 @@ alter table public.posts add constraint posts_hidden_stats_check
   check (hidden_stats <@ array['duration', 'volume', 'weights']::text[]);
 alter table public.posts add column if not exists edited_at timestamptz;
 
--- The one visibility rule. Friendship is checked when the post is READ, so a
--- friend added later sees earlier Friends posts and an unfriended person
--- loses them at once; Private posts are never anyone else's.
+-- The one visibility rule. Since 2026-12 a shared post is seen by every
+-- signed-in account, friend or not; the stored value stays 'friends' so
+-- older app builds keep reading and writing it. Blocks are checked when the
+-- post is READ, so a block hides posts both ways at once; Private posts are
+-- never anyone else's. Kudos, comments, photos, music and the people named
+-- all ask this function, so it and the posts policy below are the whole rule.
 create or replace function public.can_see_post(p uuid, viewer uuid)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (
     select 1 from public.posts
     where id = p
-      and (user_id = viewer or (visibility = 'friends' and public.are_friends(viewer, user_id)))
+      and (
+        user_id = viewer
+        or (visibility = 'friends' and viewer is not null and not public.is_blocked(viewer, user_id))
+      )
   );
 $$;
 
+-- The policy keeps its first name; its rule is everyone's shared posts.
 drop policy if exists "see own and friends posts" on public.posts;
 create policy "see own and friends posts" on public.posts
   for select to authenticated using (
     auth.uid() = user_id
-    or (visibility = 'friends' and public.are_friends(auth.uid(), user_id))
+    or (visibility = 'friends' and not public.is_blocked(auth.uid(), user_id))
   );
 
 drop policy if exists "give kudos" on public.kudos;
@@ -376,8 +385,8 @@ drop policy if exists "see comments on visible posts" on public.comments;
 create policy "see comments on visible posts" on public.comments
   for select to authenticated using (public.can_see_post(post_id, auth.uid()));
 
--- Whoever can see a post can comment on it: its owner and, for a Friends
--- post, the owner's friends.
+-- Whoever can see a post can comment on it: its owner and, for a shared
+-- post, every signed-in account the owner hasn't blocked.
 drop policy if exists "comment on visible posts" on public.comments;
 create policy "comment on visible posts" on public.comments
   for insert to authenticated with check (

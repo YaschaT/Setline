@@ -9,7 +9,7 @@ struct VisibilityBadge: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            Image(systemName: visibility == .private ? "lock.fill" : "person.2.fill")
+            Image(systemName: visibility.symbol)
                 .font(.system(size: 10, weight: .bold))
             Text(visibility.label)
                 .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
@@ -345,8 +345,8 @@ struct PostDetailView: View {
 // MARK: - Profile
 
 /// Someone's profile (SETLINE Social 9): who they are, their streak, their
-/// medals, and the posts you can see. Someone who isn't a friend yet shows
-/// no workouts — only the way to ask.
+/// medals, and the posts you can see — everyone's shared posts, friend or
+/// not. Someone who isn't a friend yet also shows the way to ask.
 struct FriendProfileView: View {
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -387,15 +387,11 @@ struct FriendProfileView: View {
             ScrollView {
                 VStack(spacing: SL.Space.s6) {
                     identity
-                    if isMe || isFriend {
-                        stats
-                        if isMe { nowCard }
-                        badges
-                        photoGrid
-                        postList
-                    } else {
-                        locked
-                    }
+                    stats
+                    if isMe { nowCard }
+                    badges
+                    photoGrid
+                    postList
                 }
                 .padding(.horizontal, SL.Space.gutterSession)
                 .padding(.top, SL.Space.s3)
@@ -425,7 +421,7 @@ struct FriendProfileView: View {
                 }
             }
             .overlay(alignment: .bottomTrailing) {
-                if streak > 0 && (isMe || isFriend) {
+                if streak > 0 {
                     Text("\(streak)")
                         .font(.slFixed(13, SL.Weight.bold))
                         .foregroundStyle(SL.Signal.onAction)
@@ -729,25 +725,5 @@ struct FriendProfileView: View {
         let k = post.kudos.count, c = post.commentCount
         if k == 0 && c == 0 { return "No kudos yet" }
         return "\(k) kudos · \(c == 1 ? "1 comment" : "\(c) comments")"
-    }
-
-    private var locked: some View {
-        VStack(spacing: SL.Space.s2) {
-            Image(systemName: "lock.fill")
-                .font(.system(size: 18, weight: .semibold))
-                .foregroundStyle(SL.Signal.recovery)
-                .frame(width: 48, height: 48)
-                .background(Circle().fill(SL.Signal.recoveryTint))
-            Text("Workouts are for friends").slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
-            Text("Once \(person?.display_name.split(separator: " ").first.map(String.init) ?? "they") accept, you'll see each other's Friends posts, earlier ones included.")
-                .slBody()
-                .foregroundStyle(SL.Ink.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(SL.Space.s5)
-        .frame(maxWidth: .infinity)
-        .slBorderBox()
-        .slListCard(radius: SL.Radius.xl)
     }
 }

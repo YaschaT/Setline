@@ -39,15 +39,18 @@ struct Kudos: Codable, Hashable, Sendable {
     var giver: SocialProfile?
 }
 
-/// Who can see a post. Public comes later (SOCIAL_FEATURES.md, phase 2).
+/// Who can see a post: only you, or everyone on Setline. The shared case
+/// keeps its stored value `friends`, from when only friends could see it,
+/// so older builds keep reading it (social.sql, can_see_post).
 enum PostVisibility: String, Codable, CaseIterable, Sendable {
     case `private`, friends
 
-    var label: String { self == .private ? "Only you" : "Friends" }
+    var label: String { self == .private ? "Only you" : "Everyone" }
+    var symbol: String { self == .private ? "lock.fill" : "globe" }
 
     private static let defaultKey = "setline.social.defaultVisibility"
 
-    /// The choice in Account › Privacy; Friends unless changed.
+    /// The choice in Account › Privacy; Everyone unless changed.
     static var defaultForNewPosts: PostVisibility {
         get { UserDefaults.standard.string(forKey: defaultKey).flatMap(PostVisibility.init(rawValue:)) ?? .friends }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: defaultKey) }
@@ -197,7 +200,7 @@ struct ChatRoom: Codable, Hashable, Identifiable, Sendable {
     }
 }
 
-/// A workout as a friend sees it: a summary, never the log itself.
+/// A workout as others see it: a summary, never the log itself.
 struct FeedPost: Codable, Hashable, Identifiable, Sendable {
     let id: String
     let user_id: String
@@ -698,9 +701,13 @@ final class SocialStore {
         await load()
     }
 
-    /// Ends any friendship with them and stops requests either way.
+    /// Ends any friendship with them, stops requests either way and hides
+    /// each other's posts.
     func block(_ other: String) async throws {
-        if isDemo { return try await remove(other) }
+        if isDemo {
+            feed.removeAll { $0.user_id == other }
+            return try await remove(other)
+        }
         let body = try JSONSerialization.data(withJSONObject: ["blocker_id": myID, "blocked_id": other])
         _ = try await send("blocks", method: "POST", body: body)
         await load()
@@ -1438,10 +1445,11 @@ final class SocialStore {
             return
         }
         // `-SetlineSocialNoFriends`: the account that has just started, with
-        // only its own posts.
+        // only its own posts. `-SetlineSocialEmptyFeed`: nobody has posted.
         let alone = ProcessInfo.processInfo.arguments.contains("-SetlineSocialNoFriends")
+        let empty = ProcessInfo.processInfo.arguments.contains("-SetlineSocialEmptyFeed")
         if friendships.isEmpty, !alone { friendships = demo.friendships(me: me!) }
-        if feed.isEmpty { feed = demo.feed(me: me!).filter { !alone || $0.user_id == myID } }
+        if feed.isEmpty, !empty { feed = demo.feed(me: me!).filter { !alone || $0.user_id == myID } }
         phase = .ready
         #if DEBUG
         if ProcessInfo.processInfo.arguments.contains("-SetlineSocialOffline") {
@@ -1459,7 +1467,7 @@ final class SocialStore {
     }
 }
 
-/// Sample friends for the simulator.
+/// Sample friends for the simulator, and Lina, who isn't one.
 private struct DemoSocial {
     let sam = SocialProfile(user_id: "demo-sam", username: "sam", display_name: "Sam Peeters")
     let cleo = SocialProfile(user_id: "demo-cleo", username: "cleo", display_name: "Cleo Janssens")
@@ -1548,6 +1556,11 @@ private struct DemoSocial {
                      medals: [PostMedal(place: 2, name: "Pull-up", weight_kg: 10, reps: 8)],
                      streak_weeks: 12, author: cleo, kudos: [],
                      place_kind: "home", place_name: "Home workout"),
+            // Not a friend: everyone's shared posts are in the feed.
+            FeedPost(id: "p4", user_id: lina.user_id, session_id: "x4", workout_date: at(31), title: "Full body", volume_kg: 5_120,
+                     duration_seconds: 2_880, set_count: 15,
+                     medals: [PostMedal(place: 1, name: "Hip thrust", weight_kg: 120, reps: 10)],
+                     streak_weeks: 3, author: lina, kudos: [Kudos(user_id: sam.user_id, giver: sam)]),
         ]
     }
 }

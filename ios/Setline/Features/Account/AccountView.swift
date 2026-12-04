@@ -117,7 +117,7 @@ struct AccountView: View {
             BlockedPeopleSheet(onClose: { showsBlocked = false })
         }
         .sheet(isPresented: $choosingVisibility) {
-            VisibilitySheet(selection: $defaultVisibility, friendCount: social.friends.count, onClose: { choosingVisibility = false })
+            VisibilitySheet(selection: $defaultVisibility, onClose: { choosingVisibility = false })
         }
         .alert("Notifications are off for Setline", isPresented: $remindersDenied) {
             Button("OK", role: .cancel) {}

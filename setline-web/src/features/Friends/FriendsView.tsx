@@ -1,7 +1,7 @@
-// FriendsView.swift — Friends: the workouts of the people you train
-// alongside, and kudos for theirs. Only accepted friends see a post, and a
-// post is a summary — the name of the day, its numbers and its medals — never
-// the log behind it.
+// FriendsView.swift — Friends: the workouts of everyone on Setline, and kudos
+// for theirs. Every signed-in lifter sees a shared post, and a post is a
+// summary — the name of the day, its numbers and its medals — never the log
+// behind it.
 //
 // Web: `.refreshable` (pull to refresh) is left out — the tab loads on open
 // and the offline banner has Retry; the kudos haptic is left out; the list's
@@ -16,8 +16,9 @@ import { LoggedSet } from "../../core/Domain/Model";
 import { Medals, LiftMedal_Place } from "../../core/Progress/Medals";
 import { Milestone } from "../../core/Progress/Milestones";
 import { RecordsEngine } from "../../core/Engine/RecordsEngine";
+import { Schedule } from "../../core/Engine/Schedule";
 import { NumberDisplay } from "../../core/Engine/NumberDisplay";
-import { addDays, isSameDay } from "../../core/Support/calendar";
+import { addDays, daysBetween, isSameDay, startOfDay } from "../../core/Support/calendar";
 import { charCount, graphemes, isLetterChar, isNumberChar, prefixChars, trimmingWhitespaces } from "../../core/Support/nutrition";
 import { maxBy } from "../../core/Support/swift";
 import {
@@ -75,6 +76,8 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
   const shownComposing = useLast(composing);
   /** Workouts the lifter said not to post, so the prompt moves on. */
   const [skippedPrompts, setSkippedPrompts] = useAppStorage<string>("setline.social.skippedPrompts", "");
+  /** The day the nudge to post was waved away ("yyyy-MM-dd"); it's back tomorrow. */
+  const [nudgeHidden, setNudgeHidden] = useAppStorage<string>("setline.social.nudgeHidden", "");
 
   useEffect(() => {
     void social.load().then(() => social.refreshChatLatest());
@@ -281,34 +284,72 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
     </HStack>
   );
 
-  /** No friends yet: Friends posts are visible to you alone, and the way out of that is one tap. */
-  const onlyYouCard = (
-    <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s4, ...listCard(SL.Radius.xl) }}>
-      <HStack alignment="top" spacing={SL.Space.s3}>
-        <div style={{ width: 44, height: 44, borderRadius: "50%", background: SL.Signal.recoveryTint, display: "grid", placeItems: "center", flexShrink: 0 }}>
-          <SFSymbol name="lock.fill" size={16} weight={600} color={SL.Signal.recovery} />
-        </div>
-        <VStack alignment="leading" spacing={2} style={{ minWidth: 0 }}>
-          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>Only you can see this — for now</Text>
-          <Text {...slMeta()} color={SL.Ink.secondary}>Friends you add later see your Friends posts, old ones too. Private posts stay private.</Text>
-        </VStack>
-      </HStack>
-      <SLPrimaryButton onPress={() => setShowsPeople(true)}>Invite a gym friend</SLPrimaryButton>
-    </VStack>
-  );
-
-  const firstPostHint = (
-    <Text {...slBody()} color={SL.Ink.secondary} align="center" style={{ alignSelf: "stretch", paddingTop: SL.Space.s6, paddingBottom: SL.Space.s6 }}>
-      Finish a workout and tap Create post to share it here.
-    </Text>
-  );
-
+  /** Nobody has posted, and the nudge is away for today. */
   const emptyFeed = (
     <VStack spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s5, ...listCard() }}>
       <SLGlyph name="people" size={36} fixed color={SL.Ink.tertiary} />
-      <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>No workouts from friends yet</Text>
-      <Text {...slBody()} color={SL.Ink.secondary} align="center">Add the people you train with. Their workouts show up here, and yours show up for them.</Text>
-      <SLPrimaryButton onPress={() => setShowsPeople(true)} style={{ marginTop: SL.Space.s2 }}>Add friends</SLPrimaryButton>
+      <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>No posts yet</Text>
+      <Text {...slBody()} color={SL.Ink.secondary} align="center">When anyone on Setline posts a workout, it shows up here. Finish one and tap Create post to be the first.</Text>
+    </VStack>
+  );
+
+  // MARK: The nudge
+
+  /** No workout and no rest day posted today, so today can be a rest-day post. */
+  const canPostRestDay = (() => {
+    const today = new Date();
+    return !social.hasPost({ sessionID: SocialStore.restID(today) }) && !app.sessions.some((s) => s.kind === "workout" && isSameDay(s.date, today));
+  })();
+
+  /**
+   * A playful push to post, while the latest-workout card has nothing to ask:
+   * when you haven't posted in three days, or nobody has. It offers the newest
+   * workout of the last two weeks without a post, else today as a rest day,
+   * and stays away for the day once waved off.
+   */
+  const nudge = ((): FeedNudge | undefined => {
+    const now = new Date();
+    if (nudgeHidden === Schedule.dateKey(now) || social.pending.length > 0) return undefined;
+    const mine = maxBy(
+      social.feed.filter((p) => p.user_id === social.myID).map(FeedPost.date),
+      (a, b) => a.getTime() < b.getTime(),
+    );
+    if (!(social.feed.length === 0 || mine === undefined || now.getTime() - mine.getTime() > 3 * 86_400_000)) return undefined;
+    const skipped = new Set(skippedPrompts.split(",").filter((s) => s !== ""));
+    const since = new Date(now.getTime() - 14 * 86_400_000);
+    const workout = maxBy(
+      app.sessions.filter((s) => s.kind === "workout" && s.date >= since && !skipped.has(s.id) && !social.hasPost({ sessionID: s.id })),
+      (a, b) => a.date.getTime() < b.date.getTime(),
+    );
+    // Someone else who posted in the last day, by first name.
+    const other = social.feed
+      .find((p) => p.user_id !== social.myID && now.getTime() - FeedPost.date(p).getTime() < 86_400_000)
+      ?.author?.display_name.split(" ").filter((w) => w !== "")[0];
+    const feedIsEmpty = social.feed.length === 0;
+    if (workout) return FeedNudge.make({ target: { kind: "workout", value: workout }, feedIsEmpty, other, lastPost: mine, now });
+    if (!canPostRestDay) return undefined;
+    return FeedNudge.make({ target: { kind: "rest", value: now }, feedIsEmpty, other, lastPost: mine, now });
+  })();
+
+  const nudgeCard = (nudge: FeedNudge) => (
+    <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s4, background: SL.Surface.raised2, borderRadius: SL.Radius.xl }}>
+      <HStack alignment="top" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
+        <NudgeEmoji emoji={nudge.emoji} />
+        <VStack alignment="leading" spacing={2} style={{ minWidth: 0, flex: "1 1 0" }}>
+          <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>{nudge.line}</Text>
+          <Text {...slMeta()} color={SL.Ink.secondary}>{nudge.detail}</Text>
+        </VStack>
+      </HStack>
+      <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+        <SLPrimaryButton onPress={() => setComposing(nudge.target)}>{FeedNudge.action(nudge)}</SLPrimaryButton>
+        <PressButton
+          onPress={() => setNudgeHidden(Schedule.dateKey(new Date()))}
+          title="Hides this until tomorrow"
+          style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: SL.Space.hitMin, paddingLeft: SL.Space.s2, paddingRight: SL.Space.s2, background: "transparent", flexShrink: 0 }}
+        >
+          Not today
+        </PressButton>
+      </HStack>
     </VStack>
   );
 
@@ -343,7 +384,6 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
       content = <ProfileSetupCard />;
       break;
     case "ready": {
-      const today = new Date();
       content = (
         <>
           {social.offlineSince !== undefined && offlineBanner}
@@ -351,10 +391,9 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
           {myProfileRow}
           {social.chatAvailable && (social.friends.length > 0 || social.roomsAvailable) && chatRow}
           {social.pending.length > 0 && pendingBanner}
-          {unpostedWorkout && latestWorkoutPrompt(unpostedWorkout)}
-          {!social.hasPost({ sessionID: SocialStore.restID(today) }) && !app.sessions.some((s) => s.kind === "workout" && isSameDay(s.date, today)) && restDayRow}
-          {social.friends.length === 0 && onlyYouCard}
-          {social.feed.length === 0 ? (social.friends.length === 0 ? firstPostHint : emptyFeed) : social.feed.map((post) => <PostCard key={post.id} post={post} />)}
+          {unpostedWorkout ? latestWorkoutPrompt(unpostedWorkout) : nudge && nudgeCard(nudge)}
+          {canPostRestDay && !(nudge && FeedNudge.isRest(nudge)) && restDayRow}
+          {social.feed.length === 0 ? (nudge === undefined && emptyFeed) : social.feed.map((post) => <PostCard key={post.id} post={post} />)}
         </>
       );
       break;
@@ -401,6 +440,93 @@ export function FriendsView({ onAccount }: { onAccount: () => void }) {
         )}
       </FullScreenCover>
     </SLTabHeaderPinned>
+  );
+}
+
+// MARK: - The nudge
+
+/**
+ * What the Friends tab says when the feed is quiet: one line a day from a
+ * handful, what there is to post, and the button that posts it. Neutral on
+ * purpose — the post button is the only lime.
+ */
+interface FeedNudge {
+  target: ComposeTarget;
+  emoji: string;
+  line: string;
+  detail: string;
+}
+
+const FeedNudge = {
+  isRest(self: FeedNudge): boolean {
+    return self.target.kind === "rest";
+  },
+  action(self: FeedNudge): string {
+    return FeedNudge.isRest(self) ? "Post a rest day" : "Post it";
+  },
+
+  /** The lines, by whether anyone has posted at all. `other` is the first name of someone who posted in the last day. */
+  lines(a: { feedIsEmpty: boolean; other: string | undefined }): { emoji: string; line: string }[] {
+    if (a.feedIsEmpty) {
+      return [
+        { emoji: "🕵️", line: "Gym's open. Feed's empty. Suspicious." },
+        { emoji: "👀", line: "Where are the posts??" },
+        { emoji: "🦗", line: "Crickets. Be the first post." },
+        { emoji: "🔒", line: "Locked in or locked out?" },
+      ];
+    }
+    const lines = [
+      { emoji: "👀", line: "Where are the posts??" },
+      { emoji: "🔒", line: "Locked in or locked out?" },
+      { emoji: "🕵️", line: "Gym's open. Your posts aren't. Suspicious." },
+      { emoji: "👻", line: "Ghost mode isn't a training split." },
+      { emoji: "📸", line: "Pics or it didn't happen." },
+    ];
+    if (a.other !== undefined) lines.push({ emoji: "👊", line: `${a.other} posted. Your move.` });
+    return lines;
+  },
+
+  /** Days since 1 January 1970 on the local calendar: the same line all day, the next one tomorrow, on the phone and the web alike. */
+  dayNumber(date: Date): number {
+    const start = startOfDay(date);
+    return Math.floor((start.getTime() - start.getTimezoneOffset() * 60_000) / 86_400_000);
+  },
+
+  make(a: { target: ComposeTarget; feedIsEmpty: boolean; other: string | undefined; lastPost: Date | undefined; now: Date }): FeedNudge {
+    const pool = FeedNudge.lines({ feedIsEmpty: a.feedIsEmpty, other: a.other });
+    const pick = pool[((FeedNudge.dayNumber(a.now) % pool.length) + pool.length) % pool.length];
+    let detail: string;
+    if (a.target.kind === "workout") {
+      detail = `Your ${a.target.value.dayLabel} from ${PostCard.when(a.target.value.date, a.now)} is still waiting to be posted.`;
+    } else if (a.lastPost !== undefined) {
+      const days = daysBetween(a.lastPost, a.now);
+      detail = `Your last post was ${days === 1 ? "a day" : `${days} days`} ago. Rest days are posts too.`;
+    } else {
+      detail = "Nothing from you yet. Rest days are posts too.";
+    }
+    return { target: a.target, emoji: pick.emoji, line: pick.line, detail };
+  },
+};
+
+/** The nudge's emoji, in a quiet circle, popping in once. */
+function NudgeEmoji({ emoji }: { emoji: string }) {
+  const reduceMotion = useReduceMotion();
+  const glyph = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (reduceMotion) return;
+    glyph.current?.animate(
+      [
+        { transform: "scale(0.4) rotate(-24deg)", offset: 0 },
+        { transform: "scale(1.12) rotate(4deg)", offset: 0.6 },
+        { transform: "scale(1) rotate(0deg)", offset: 1 },
+      ],
+      { duration: 520, delay: 100, easing: "ease-out", fill: "backwards" },
+    );
+  }, [reduceMotion]);
+  return (
+    <div aria-hidden style={{ width: 44, height: 44, borderRadius: "50%", background: SL.Surface.raised, display: "grid", placeItems: "center", flexShrink: 0 }}>
+      <span ref={glyph} style={{ fontSize: 22, lineHeight: 1, display: "inline-block" }}>{emoji}</span>
+    </div>
   );
 }
 
@@ -459,7 +585,7 @@ function ProfileSetupCard() {
       <VStack alignment="leading" spacing={SL.Space.s2}>
         <Text size={SL.TypeSize.title} weight={SL.Weight.bold} color={SL.Ink.primary}>Train with friends</Text>
         <Text {...slBody()} color={SL.Ink.secondary}>
-          See each other's workouts, medals and streaks, and give kudos. Only friends you accept see your workouts — never your log, body weight or photos.
+          See everyone's workouts, medals and streaks, and give kudos. Everyone on Setline sees the workouts you post — never your log, body weight or photos.
         </Text>
       </VStack>
 
@@ -476,7 +602,7 @@ function ProfileSetupCard() {
         usernameHint,
         true,
       )}
-      {field("Name friends see", undefined, name, setName, undefined, false)}
+      {field("Name everyone sees", undefined, name, setName, undefined, false)}
 
       {error !== undefined && <Text {...slMeta()} color={SL.Signal.loss}>{error}</Text>}
 
@@ -691,7 +817,7 @@ export function PostCard({ post, isDetail = false }: { post: FeedPost; isDetail?
           <HStack spacing={SL.Space.s3}>
             {avatar}
             <VStack alignment="leading" spacing={1} style={{ minWidth: 0 }}>
-              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>{isMine ? "You" : (post.author?.display_name ?? "A friend")}</Text>
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>{isMine ? "You" : (post.author?.display_name ?? "Someone")}</Text>
               <Text {...slMeta()} color={SL.Ink.secondary}>{PostCard.when(FeedPost.date(post))}</Text>
             </VStack>
           </HStack>
@@ -773,7 +899,7 @@ export function PostCard({ post, isDetail = false }: { post: FeedPost; isDetail?
         isPresented={confirmsBlock}
         onDismiss={() => setConfirmsBlock(false)}
         title={`Block ${post.author?.display_name ?? "them"}?`}
-        message="You stop being friends and neither of you can send a new request."
+        message="You stop being friends, neither of you can send a new request, and you no longer see each other's posts."
         actions={[{ title: "Block", role: "destructive", action: () => void social.block(post.user_id).catch(() => {}) }]}
       />
       <ConfirmationDialog

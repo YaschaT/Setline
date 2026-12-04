@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "2026-12-04",
+      "date": "2026-12-04",
+      "title": "One feed for everyone",
+      "items": [
+        "Friends now shows the posts of everyone on Setline, newest first, not only your friends'. Posts you made for friends before can be seen by everyone too.",
+        "Want a post just for you? Choose “Only you” under Who can see this, on a new post or by editing an old one. Blocking someone hides your posts from each other.",
+        "A quiet feed gets a nudge to post. “Not today” hides it until tomorrow."
+      ]
+    },
+    {
       "id": "2026-12-03-2",
       "date": "2026-12-03",
       "title": "Food history, calmer colours",

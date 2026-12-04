@@ -82,7 +82,11 @@ export interface Kudos {
   giver?: SocialProfile;
 }
 
-/** Who can see a post. Public comes later (SOCIAL_FEATURES.md, phase 2). */
+/**
+ * Who can see a post: only you, or everyone on Setline. The shared case keeps
+ * its stored value `friends`, from when only friends could see it, so older
+ * builds keep reading it (social.sql, can_see_post).
+ */
 export type PostVisibility = "private" | "friends";
 
 const defaultVisibilityKey = "setline.social.defaultVisibility";
@@ -93,7 +97,10 @@ export const PostVisibility = {
   allCases: ["private", "friends"] as PostVisibility[],
 
   label(self: PostVisibility): string {
-    return self === "private" ? "Only you" : "Friends";
+    return self === "private" ? "Only you" : "Everyone";
+  },
+  symbol(self: PostVisibility): string {
+    return self === "private" ? "lock.fill" : "globe";
   },
 
   /** `PostVisibility(rawValue:)`. */
@@ -101,7 +108,7 @@ export const PostVisibility = {
     return raw === "private" || raw === "friends" ? raw : undefined;
   },
 
-  /** The choice in Account › Privacy; Friends unless changed. */
+  /** The choice in Account › Privacy; Everyone unless changed. */
   get defaultForNewPosts(): PostVisibility {
     return PostVisibility.init(UserDefaults.get<string>(defaultVisibilityKey)) ?? "friends";
   },
@@ -286,7 +293,7 @@ export const ChatMessage = {
   },
 };
 
-/** A workout as a friend sees it: a summary, never the log itself. */
+/** A workout as others see it: a summary, never the log itself. */
 export interface FeedPost {
   id: string;
   user_id: string;
@@ -1044,7 +1051,7 @@ export class SocialStore {
     await this.load();
   }
 
-  /** Ends any friendship with them and stops requests either way. */
+  /** Ends any friendship with them, stops requests either way and hides each other's posts. */
   async block(other: string): Promise<void> {
     await this.send("blocks", { method: "POST", body: JSON.stringify({ blocker_id: this.myID, blocked_id: other }) });
     await this.load();

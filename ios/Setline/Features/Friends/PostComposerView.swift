@@ -84,7 +84,7 @@ struct PostComposerView: View {
         .background(SL.Surface.ground.ignoresSafeArea())
         .safeAreaInset(edge: .bottom) { actions }
         .sheet(isPresented: $choosingVisibility) {
-            VisibilitySheet(selection: $draft.visibility, friendCount: social.friends.count, onClose: { choosingVisibility = false })
+            VisibilitySheet(selection: $draft.visibility, onClose: { choosingVisibility = false })
         }
         .sheet(isPresented: $addingMusic) {
             MusicSheet(tracks: $draft.tracks, onClose: { addingMusic = false })
@@ -408,12 +408,10 @@ struct PostComposerView: View {
     private var visibilityRow: some View {
         Button { choosingVisibility = true } label: {
             rowLabel(
-                symbol: draft.visibility == .private ? "lock.fill" : "person.2.fill",
+                symbol: draft.visibility.symbol,
                 lit: false,
                 title: "Who can see this",
-                detail: draft.visibility == .friends && social.friends.isEmpty
-                    ? "Friends · only you for now"
-                    : draft.visibility.label
+                detail: draft.visibility.label
             )
         }
         .buttonStyle(SLRowButtonStyle())
@@ -571,43 +569,13 @@ private struct DraftPhotoTile: View {
 
 struct VisibilitySheet: View {
     @Binding var selection: PostVisibility
-    let friendCount: Int
     let onClose: () -> Void
 
     var body: some View {
         SLSheet(title: "Who can see this?", subtitle: "You can change it after posting", onClose: onClose) {
             VStack(alignment: .leading, spacing: SL.Space.s3) {
-                option(.private, symbol: "lock.fill", detail: "A private diary entry. Never shown to anyone.")
-                option(.friends, symbol: "person.2.fill", detail: "You and friends you accept — including friends you add later.")
-                HStack(spacing: SL.Space.s3) {
-                    Image(systemName: "globe")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SL.Ink.tertiary)
-                        .frame(width: 40, height: 40)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Public").slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.tertiary)
-                        Text("Coming later").slMeta().foregroundStyle(SL.Ink.tertiary)
-                    }
-                    Spacer()
-                }
-                .padding(SL.Space.s3)
-                .overlay(RoundedRectangle(cornerRadius: SL.Radius.lg, style: .continuous)
-                    .strokeBorder(SL.Surface.hairlineStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel("Public, coming later")
-
-                if selection == .friends && friendCount == 0 {
-                    HStack(alignment: .top, spacing: SL.Space.s2) {
-                        Image(systemName: "info.circle")
-                            .foregroundStyle(SL.Signal.recovery)
-                        Text("You have no friends on Setline yet, so for now only you will see this. Invite someone and they'll see your Friends posts too.")
-                            .slMeta()
-                            .foregroundStyle(SL.Ink.primary.opacity(0.85))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .padding(SL.Space.s3)
-                    .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Signal.recoveryTint))
-                }
+                option(.friends, symbol: PostVisibility.friends.symbol, detail: "Anyone signed in to Setline, friend or not.")
+                option(.private, symbol: PostVisibility.private.symbol, detail: "A private diary entry. Never shown to anyone.")
 
                 Button("Done", action: onClose)
                     .buttonStyle(SLPrimaryButtonStyle())
@@ -737,7 +705,7 @@ struct MusicSheet: View {
                     }
                 }
 
-                Text("Friends see the cover and can play a 30-second preview in Setline, or open the song in Spotify. Setline doesn't connect to your Spotify or Apple Music account.")
+                Text("People who see the post see the cover and can play a 30-second preview in Setline, or open the song in Spotify. Setline doesn't connect to your Spotify or Apple Music account.")
                     .slMeta()
                     .foregroundStyle(SL.Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)

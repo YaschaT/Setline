@@ -54,7 +54,7 @@ export function VisibilityBadge({ visibility }: { visibility: PostVisibility }) 
         flexShrink: 0,
       }}
     >
-      <SFSymbol name={visibility === "private" ? "lock.fill" : "person.2.fill"} size={10} weight={700} />
+      <SFSymbol name={PostVisibility.symbol(visibility)} size={10} weight={700} />
       <span style={{ ...slFont(SL.TypeSize.micro, SL.Weight.semibold), lineHeight: 1.25 }}>{PostVisibility.label(visibility)}</span>
     </HStack>
   );
@@ -565,7 +565,7 @@ export function FriendProfileView({ userID, onClose }: { userID: string; onClose
             <Text color={SL.Signal.action} lineHeight={1} style={slFixed(34, SL.Weight.semibold)}>{person ? SocialProfile.initial(person) : "?"}</Text>
           </div>
         )}
-        {streak > 0 && (isMe || isFriend) && (
+        {streak > 0 && (
           <div
             aria-label={`${streak}-week streak`}
             style={{
@@ -737,35 +737,17 @@ export function FriendProfileView({ userID, onClose }: { userID: string; onClose
     </VStack>
   );
 
-  const locked = (
-    <VStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", padding: SL.Space.s5, background: SL.Surface.raised, border: `1px solid ${SL.Surface.hairline}`, borderRadius: SL.Radius.xl, overflow: "hidden" }}>
-      <div style={{ width: 48, height: 48, borderRadius: "50%", background: SL.Signal.recoveryTint, display: "grid", placeItems: "center" }}>
-        <SFSymbol name="lock.fill" size={18} weight={600} color={SL.Signal.recovery} />
-      </div>
-      <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>Workouts are for friends</Text>
-      <Text {...slBody()} color={SL.Ink.secondary} align="center">
-        {`Once ${firstWord(person?.display_name) ?? "they"} accept, you'll see each other's Friends posts, earlier ones included.`}
-      </Text>
-    </VStack>
-  );
-
   return (
     <div style={{ display: "flex", flexDirection: "column", flex: "1 1 0", height: "100%", minHeight: 0, background: SL.Surface.ground }}>
       <BackToFriends onClose={onClose} />
       <ScrollView style={{ flex: "1 1 0" }}>
         <VStack spacing={SL.Space.s6} style={{ paddingLeft: SL.Space.gutterSession, paddingRight: SL.Space.gutterSession, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s8 }}>
           {identity}
-          {isMe || isFriend ? (
-            <>
-              {stats}
-              {nowCard}
-              {badges}
-              {photoGrid}
-              {postList}
-            </>
-          ) : (
-            locked
-          )}
+          {stats}
+          {nowCard}
+          {badges}
+          {photoGrid}
+          {postList}
         </VStack>
       </ScrollView>
       <FullScreenCover isPresented={opened !== undefined}>

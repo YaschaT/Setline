@@ -884,7 +884,6 @@ export function AccountView({ onClose }: { /** Account opens as a sheet from the
       <Sheet isPresented={choosingVisibility} onDismiss={() => setChoosingVisibility(false)}>
         <VisibilitySheet
           selection={{ value: defaultVisibility, set: setVisibility }}
-          friendCount={social.friends.length}
           onClose={() => setChoosingVisibility(false)}
         />
       </Sheet>

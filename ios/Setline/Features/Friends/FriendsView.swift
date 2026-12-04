@@ -1,8 +1,8 @@
 import SwiftUI
 import SetlineCore
 
-/// Friends: the workouts of the people you train alongside, and kudos for
-/// theirs. Only accepted friends see a post, and a post is a summary — the
+/// Friends: the workouts of everyone on Setline, and kudos for theirs.
+/// Every signed-in lifter sees a shared post, and a post is a summary — the
 /// name of the day, its numbers and its medals — never the log behind it.
 struct FriendsView: View {
     @Environment(AppState.self) private var app
@@ -15,8 +15,10 @@ struct FriendsView: View {
     @State private var composing: ComposeTarget?
     /// Workouts the lifter said not to post, so the prompt moves on.
     @AppStorage("setline.social.skippedPrompts") private var skippedPrompts = ""
+    /// The day the nudge to post was waved away ("yyyy-MM-dd"); it's back tomorrow.
+    @AppStorage("setline.social.nudgeHidden") private var nudgeHidden = ""
 
-    private enum ComposeTarget: Identifiable {
+    fileprivate enum ComposeTarget: Identifiable {
         case workout(TrainingSession)
         case rest(Date)
         var id: String {
@@ -50,16 +52,17 @@ struct FriendsView: View {
                     myProfileRow
                     if social.chatAvailable, !social.friends.isEmpty || social.roomsAvailable { chatRow }
                     if !social.pending.isEmpty { pendingBanner }
+                    let nudge = self.nudge
                     if let session = unpostedWorkout {
                         latestWorkoutPrompt(session)
+                    } else if let nudge {
+                        nudgeCard(nudge)
                     }
-                    if !social.hasPost(sessionID: SocialStore.restID(Date())),
-                       !app.sessions.contains(where: { $0.kind == .workout && Calendar.current.isDateInToday($0.date) }) {
+                    if canPostRestDay, nudge?.isRest != true {
                         restDayRow
                     }
-                    if social.friends.isEmpty { onlyYouCard }
                     if social.feed.isEmpty {
-                        if social.friends.isEmpty { firstPostHint } else { emptyFeed }
+                        if nudge == nil { emptyFeed }
                     } else {
                         ForEach(social.feed) { post in
                             PostCard(post: post)
@@ -359,63 +362,88 @@ struct FriendsView: View {
         .slListCard()
     }
 
-    /// No friends yet: Friends posts are visible to you alone, and the way
-    /// out of that is one tap.
-    private var onlyYouCard: some View {
-        VStack(alignment: .leading, spacing: SL.Space.s3) {
-            HStack(alignment: .top, spacing: SL.Space.s3) {
-                Image(systemName: "lock.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(SL.Signal.recovery)
-                    .frame(width: 44, height: 44)
-                    .background(Circle().fill(SL.Signal.recoveryTint))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Only you can see this — for now")
-                        .slBody(SL.Weight.semibold)
-                        .foregroundStyle(SL.Ink.primary)
-                    Text("Friends you add later see your Friends posts, old ones too. Private posts stay private.")
-                        .slMeta()
-                        .foregroundStyle(SL.Ink.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            Button { showsPeople = true } label: { Text("Invite a gym friend") }
-                .buttonStyle(SLPrimaryButtonStyle())
-        }
-        .padding(SL.Space.s4)
-        .slBorderBox()
-        .slListCard(radius: SL.Radius.xl)
-    }
-
-    private var firstPostHint: some View {
-        Text("Finish a workout and tap Create post to share it here.")
-            .slBody()
-            .foregroundStyle(SL.Ink.secondary)
-            .frame(maxWidth: .infinity)
-            .multilineTextAlignment(.center)
-            .padding(.vertical, SL.Space.s6)
-    }
-
+    /// Nobody has posted, and the nudge is away for today.
     private var emptyFeed: some View {
         VStack(spacing: SL.Space.s3) {
             SLGlyph(name: .people, size: 36, fixed: true)
                 .foregroundStyle(SL.Ink.tertiary)
-            Text("No workouts from friends yet")
+            Text("No posts yet")
                 .slLead(SL.Weight.semibold)
                 .foregroundStyle(SL.Ink.primary)
-            Text("Add the people you train with. Their workouts show up here, and yours show up for them.")
+            Text("When anyone on Setline posts a workout, it shows up here. Finish one and tap Create post to be the first.")
                 .slBody()
                 .foregroundStyle(SL.Ink.secondary)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-            Button { showsPeople = true } label: { Text("Add friends") }
-                .buttonStyle(SLPrimaryButtonStyle())
-                .padding(.top, SL.Space.s2)
         }
         .padding(SL.Space.s5)
         .frame(maxWidth: .infinity)
         .slBorderBox()
         .slListCard()
+    }
+
+    // MARK: The nudge
+
+    /// No workout and no rest day posted today, so today can be a rest-day post.
+    private var canPostRestDay: Bool {
+        !social.hasPost(sessionID: SocialStore.restID(Date()))
+            && !app.sessions.contains { $0.kind == .workout && Calendar.current.isDateInToday($0.date) }
+    }
+
+    /// A playful push to post, while the latest-workout card has nothing to
+    /// ask: when you haven't posted in three days, or nobody has. It offers
+    /// the newest workout of the last two weeks without a post, else today
+    /// as a rest day, and stays away for the day once waved off.
+    private var nudge: FeedNudge? {
+        guard nudgeHidden != Schedule.dateKey(Date()), social.pending.isEmpty else { return nil }
+        let now = Date()
+        let mine = social.feed.filter { $0.user_id == social.myID }.map(\.date).max()
+        guard social.feed.isEmpty || mine.map({ now.timeIntervalSince($0) > 3 * 86_400 }) ?? true else { return nil }
+        let skipped = Set(skippedPrompts.split(separator: ",").map(String.init))
+        let since = now.addingTimeInterval(-14 * 86_400)
+        let workout = app.sessions
+            .filter { $0.kind == .workout && $0.date >= since && !skipped.contains($0.id) && !social.hasPost(sessionID: $0.id) }
+            .max { $0.date < $1.date }
+        // Someone else who posted in the last day, by first name.
+        let other = social.feed.first { $0.user_id != social.myID && now.timeIntervalSince($0.date) < 86_400 }?
+            .author?.display_name.split(separator: " ").first.map(String.init)
+        if let workout {
+            return FeedNudge.make(target: .workout(workout), feedIsEmpty: social.feed.isEmpty, other: other, lastPost: mine, now: now)
+        }
+        guard canPostRestDay else { return nil }
+        return FeedNudge.make(target: .rest(now), feedIsEmpty: social.feed.isEmpty, other: other, lastPost: mine, now: now)
+    }
+
+    private func nudgeCard(_ nudge: FeedNudge) -> some View {
+        VStack(alignment: .leading, spacing: SL.Space.s3) {
+            HStack(alignment: .top, spacing: SL.Space.s3) {
+                NudgeEmoji(emoji: nudge.emoji)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(nudge.line)
+                        .slLead(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(nudge.detail)
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: SL.Space.s2) {
+                Button { composing = nudge.target } label: { Text(nudge.action) }
+                    .buttonStyle(SLPrimaryButtonStyle())
+                Button("Not today") { nudgeHidden = Schedule.dateKey(Date()) }
+                    .font(.sl(SL.TypeSize.body, SL.Weight.medium))
+                    .foregroundStyle(SL.Ink.secondary)
+                    .frame(minHeight: SL.Space.hitMin)
+                    .padding(.horizontal, SL.Space.s2)
+                    .accessibilityHint("Hides this until tomorrow")
+            }
+        }
+        .padding(SL.Space.s4)
+        .background(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous).fill(SL.Surface.raised2))
     }
 
     private func notice(title: String, text: String, retry: Bool = false) -> some View {
@@ -432,6 +460,91 @@ struct FriendsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .slBorderBox()
         .slListCard()
+    }
+}
+
+// MARK: - The nudge
+
+/// What the Friends tab says when the feed is quiet: one line a day from a
+/// handful, what there is to post, and the button that posts it. Neutral
+/// on purpose — the post button is the only lime.
+fileprivate struct FeedNudge {
+    let target: FriendsView.ComposeTarget
+    let emoji: String
+    let line: String
+    let detail: String
+
+    var isRest: Bool { if case .rest = target { return true } else { return false } }
+    var action: String { isRest ? "Post a rest day" : "Post it" }
+
+    /// The lines, by whether anyone has posted at all. `other` is the first
+    /// name of someone who posted in the last day.
+    static func lines(feedIsEmpty: Bool, other: String?) -> [(emoji: String, line: String)] {
+        if feedIsEmpty {
+            return [
+                ("🕵️", "Gym's open. Feed's empty. Suspicious."),
+                ("👀", "Where are the posts??"),
+                ("🦗", "Crickets. Be the first post."),
+                ("🔒", "Locked in or locked out?"),
+            ]
+        }
+        var lines: [(emoji: String, line: String)] = [
+            ("👀", "Where are the posts??"),
+            ("🔒", "Locked in or locked out?"),
+            ("🕵️", "Gym's open. Your posts aren't. Suspicious."),
+            ("👻", "Ghost mode isn't a training split."),
+            ("📸", "Pics or it didn't happen."),
+        ]
+        if let other { lines.append(("👊", "\(other) posted. Your move.")) }
+        return lines
+    }
+
+    /// Days since 1 January 1970 on the local calendar: the same line all
+    /// day, the next one tomorrow, on the phone and the web alike.
+    static func dayNumber(_ date: Date) -> Int {
+        let start = Calendar.current.startOfDay(for: date)
+        let local = start.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: start))
+        return Int((local / 86_400).rounded(.down))
+    }
+
+    static func make(target: FriendsView.ComposeTarget, feedIsEmpty: Bool, other: String?, lastPost: Date?, now: Date) -> FeedNudge {
+        let pool = lines(feedIsEmpty: feedIsEmpty, other: other)
+        let pick = pool[((dayNumber(now) % pool.count) + pool.count) % pool.count]
+        let detail: String
+        switch target {
+        case .workout(let session):
+            detail = "Your \(session.dayLabel) from \(PostCard.when(session.date, now: now)) is still waiting to be posted."
+        case .rest:
+            if let lastPost {
+                let days = Calendar.current.dateComponents([.day], from: Calendar.current.startOfDay(for: lastPost),
+                                                           to: Calendar.current.startOfDay(for: now)).day ?? 0
+                detail = "Your last post was \(days == 1 ? "a day" : "\(days) days") ago. Rest days are posts too."
+            } else {
+                detail = "Nothing from you yet. Rest days are posts too."
+            }
+        }
+        return FeedNudge(target: target, emoji: pick.emoji, line: pick.line, detail: detail)
+    }
+}
+
+/// The nudge's emoji, in a quiet circle, popping in once.
+private struct NudgeEmoji: View {
+    let emoji: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var shown = false
+
+    var body: some View {
+        Text(emoji)
+            .font(.system(size: 22))
+            .scaleEffect(shown || reduceMotion ? 1 : 0.4)
+            .rotationEffect(.degrees(shown || reduceMotion ? 0 : -24))
+            .frame(width: 44, height: 44)
+            .background(Circle().fill(SL.Surface.raised))
+            .accessibilityHidden(true)
+            .onAppear {
+                guard !reduceMotion else { return }
+                withAnimation(.spring(response: 0.42, dampingFraction: 0.5).delay(0.1)) { shown = true }
+            }
     }
 }
 
@@ -453,7 +566,7 @@ private struct ProfileSetupCard: View {
                 Text("Train with friends")
                     .font(.sl(SL.TypeSize.title, SL.Weight.bold))
                     .foregroundStyle(SL.Ink.primary)
-                Text("See each other's workouts, medals and streaks, and give kudos. Only friends you accept see your workouts — never your log, body weight or photos.")
+                Text("See everyone's workouts, medals and streaks, and give kudos. Everyone on Setline sees the workouts you post — never your log, body weight or photos.")
                     .slBody()
                     .foregroundStyle(SL.Ink.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -466,7 +579,7 @@ private struct ProfileSetupCard: View {
                     let cleaned = value.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "_" }
                     if cleaned != value { username = String(cleaned.prefix(20)) }
                 }
-            field(label: "Name friends see", prefix: nil, text: $name, hint: nil)
+            field(label: "Name everyone sees", prefix: nil, text: $name, hint: nil)
 
             if let error {
                 Text(error).slMeta().foregroundStyle(SL.Signal.loss)
@@ -552,7 +665,7 @@ struct PostCard: View {
                     HStack(spacing: SL.Space.s3) {
                         avatar
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(isMine ? "You" : (post.author?.display_name ?? "A friend"))
+                            Text(isMine ? "You" : (post.author?.display_name ?? "Someone"))
                                 .slBody(SL.Weight.semibold)
                                 .foregroundStyle(SL.Ink.primary)
                             Text(Self.when(post.date))
@@ -649,7 +762,7 @@ struct PostCard: View {
         .confirmationDialog("Block \(post.author?.display_name ?? "them")?", isPresented: $confirmsBlock, titleVisibility: .visible) {
             Button("Block", role: .destructive) { Task { try? await social.block(post.user_id) } }
         } message: {
-            Text("You stop being friends and neither of you can send a new request.")
+            Text("You stop being friends, neither of you can send a new request, and you no longer see each other's posts.")
         }
         .confirmationDialog("Report this post", isPresented: $reporting, titleVisibility: .visible) {
             ForEach(["Spam", "Inappropriate", "Not a real workout", "Something else"], id: \.self) { reason in

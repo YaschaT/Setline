@@ -124,7 +124,7 @@ struct PrivacyPolicyView: View {
         ]),
         Section(title: "Training, food and body weight", symbol: "figure.strengthtraining.traditional", lines: [
             "Your workouts, sets, plan, food log, targets and weigh-ins are saved on this phone first and synced to your Setline account, so the app and the web version show the same.",
-            "Body weight and food are health data. They are used only to show your progress and goal checks, and are never shown to friends.",
+            "Body weight and food are health data. They are used only to show your progress and goal checks, and are never shown to anyone else.",
             "Your weight goal is kept on this phone only.",
         ]),
         Section(title: "Check-in photos", symbol: "camera.fill", lines: [
@@ -132,7 +132,7 @@ struct PrivacyPolicyView: View {
         ]),
         Section(title: "Friends and posts", symbol: "person.2.fill", lines: [
             "Only if you set up a profile: your display name, username and profile photo, the posts you choose to make, your comments and kudos.",
-            "Posts are seen by your friends or by you alone — you choose per post. Your log, body weight and photos are never part of a post unless you add them.",
+            "Posts are seen by everyone signed in to Setline, or by you alone — you choose per post. Your log, body weight and photos are never part of a post unless you add them.",
             "Photos you add to a post are resized on this phone and their location data is removed before upload.",
         ]),
         Section(title: "Location", symbol: "location.fill", lines: [

@@ -162,7 +162,7 @@ struct WorkoutPlaceRow: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(place.map { "Place: \($0.name)" } ?? "Add where you trained")
-        .accessibilityHint("Friends see the place on this workout. Optional.")
+        .accessibilityHint("Shown on this workout's post. Optional.")
         .sheet(isPresented: $picking) {
             WorkoutPlaceSheet(
                 current: place,
@@ -216,7 +216,7 @@ struct WorkoutPlaceCard: View {
                         picking = true
                     }
                 }
-                Text("Optional. Friends see it on the post.")
+                Text("Optional. Shown on the post.")
                     .slMeta()
                     .foregroundStyle(SL.Ink.tertiary)
             }
@@ -269,7 +269,7 @@ struct WorkoutPlaceSheet: View {
     @FocusState private var searching: Bool
 
     var body: some View {
-        SLSheet(title: "Where did you train?", subtitle: "Friends see it on this workout", onClose: onClose) {
+        SLSheet(title: "Where did you train?", subtitle: "Shown on this workout's post", onClose: onClose) {
             VStack(alignment: .leading, spacing: SL.Space.s4) {
                 searchField
                 if query.trimmingCharacters(in: .whitespaces).count >= 2 {

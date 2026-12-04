@@ -275,7 +275,7 @@ export function WorkoutPlaceRow({ place }: { place: Binding<WorkoutPlace | undef
       <PressButton
         onPress={() => setPicking(true)}
         aria-label={current ? `Place: ${current.name}` : "Add where you trained"}
-        title="Friends see the place on this workout. Optional."
+        title="Shown on this workout's post. Optional."
         style={{ alignSelf: "stretch", width: "100%", background: "transparent", textAlign: "left" }}
       >
         <HStack spacing={SL.Space.s2} style={{ paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1, minHeight: SL.Space.hitMin }}>
@@ -361,7 +361,7 @@ export function WorkoutPlaceCard({ place }: { place: Binding<WorkoutPlace | unde
             {lastGym && chip(lastGym.name, "dumbbell.fill", true, () => place.set(lastGym))}
             {chip(lastGym === undefined ? "Add your gym" : "Somewhere else", "magnifyingglass", lastGym === undefined, () => setPicking(true))}
           </HStack>
-          <Text {...slMeta()} color={SL.Ink.tertiary}>Optional. Friends see it on the post.</Text>
+          <Text {...slMeta()} color={SL.Ink.tertiary}>Optional. Shown on the post.</Text>
         </>
       )}
       <Sheet isPresented={picking} onDismiss={() => setPicking(false)}>
@@ -562,7 +562,7 @@ export function WorkoutPlaceSheet({ current, onPick, onClose }: { current?: Work
   );
 
   return (
-    <SLSheet title="Where did you train?" subtitle="Friends see it on this workout" onClose={onClose}>
+    <SLSheet title="Where did you train?" subtitle="Shown on this workout's post" onClose={onClose}>
       <VStack alignment="leading" spacing={SL.Space.s4} style={{ alignSelf: "stretch" }}>
         {searchField}
         {charCount(trimmingWhitespaces(query)) >= 2 ? searchResults : choices}
