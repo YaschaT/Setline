@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "2026-12-07-2",
+      "date": "2026-12-07",
+      "title": "More kinds of meal ideas",
+      "items": [
+        "The meal ideas on Nutrition now have a row of kinds: Best fit, High protein, Quick, No cooking, Vegetarian and Meal prep. Your choice is remembered.",
+        "A kind looks through every recipe in the app, not only the ones for this meal, so a quick breakfast can be a late dinner. Recipes for the meal you're at still come first.",
+        "“Show more” opens up to six ideas. If nothing of a kind fits what's left, the card says so and the other kinds stay one tap away."
+      ]
+    },
+    {
       "id": "2026-12-07",
       "date": "2026-12-07",
       "title": "Meal ideas for what's left",

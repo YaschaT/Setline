@@ -130,4 +130,54 @@ final class MealIdeasTests: XCTestCase {
         XCTAssertEqual(card.budget, 700)
         XCTAssertTrue(card.ideas.allSatisfy { $0.recipe.meal == .ontbijt })
     }
+
+    // MARK: - Kinds
+
+    func testEveryIdeaOfAKindIsOfThatKind() throws {
+        for kind in MealIdeas.Kind.allCases where kind != .best {
+            let card = try XCTUnwrap(MealIdeas.suggest(meal: .avondeten, day: evening, goal: .leanBulk, kind: kind,
+                                                       now: at(19), limit: MealIdeas.most, calendar: calendar))
+            XCTAssertEqual(card.kind, kind)
+            XCTAssertFalse(card.ideas.isEmpty, kind.title)
+            XCTAssertTrue(card.ideas.allSatisfy { kind.admits($0.recipe) }, kind.title)
+        }
+    }
+
+    func testAKindLooksBeyondTheMealsOwnRecipesButLeadsWithThem() throws {
+        let card = try XCTUnwrap(MealIdeas.suggest(meal: .avondeten, day: evening, goal: .leanBulk, kind: .vegetarian,
+                                                   now: at(19), limit: MealIdeas.most, calendar: calendar))
+        let names = card.ideas.map(\.recipe.name).joined(separator: ", ")
+        XCTAssertTrue(card.ideas.contains { $0.recipe.meal == .ontbijt }, names)
+        let suits = card.ideas.map { MealIdeas.suits($0.recipe, .avondeten) }
+        XCTAssertEqual(suits, suits.sorted { $0 && !$1 }, "dinner and lunch recipes first: \(names)")
+        XCTAssertTrue(suits.first == true, names)
+    }
+
+    func testHighProteinIsAtLeastAThirdOfTheEnergyFromProtein() throws {
+        let card = try XCTUnwrap(MealIdeas.suggest(meal: .avondeten, day: evening, goal: nil, kind: .highProtein,
+                                                   now: at(19), limit: MealIdeas.most, calendar: calendar))
+        for idea in card.ideas {
+            XCTAssertGreaterThanOrEqual(idea.macros.protein * 4 / idea.macros.calories, 0.33, idea.recipe.name)
+        }
+    }
+
+    func testAKindWithNothingThatFitsKeepsTheCardWithNoIdeas() throws {
+        // 750 left before dinner: a snack's share is 150 kcal, less than
+        // half of any meal-prep recipe.
+        let afternoon = day([entry(.ontbijt, calories: 900), entry(.lunch, calories: 1150)])
+        let card = try XCTUnwrap(MealIdeas.suggest(meal: .snack, day: afternoon, goal: .cut, kind: .mealPrep,
+                                                   now: at(15), calendar: calendar))
+        XCTAssertEqual(card.budget, 150)
+        XCTAssertTrue(card.ideas.isEmpty)
+        XCTAssertNotNil(MealIdeas.suggest(meal: .snack, day: afternoon, goal: .cut, now: at(15), calendar: calendar))
+    }
+
+    func testTheCardCanOfferSixIdeasForMore() throws {
+        let card = try XCTUnwrap(MealIdeas.suggest(meal: .avondeten, day: evening, goal: .leanBulk,
+                                                   now: at(19), limit: MealIdeas.most, calendar: calendar))
+        XCTAssertEqual(card.ideas.count, 6)
+        XCTAssertEqual(Set(card.ideas.map(\.id)).count, 6)
+        let three = try XCTUnwrap(MealIdeas.suggest(meal: .avondeten, day: evening, goal: .leanBulk, now: at(19), calendar: calendar))
+        XCTAssertEqual(Array(card.ideas.prefix(3)), three.ideas, "more only adds; the first three stay")
+    }
 }

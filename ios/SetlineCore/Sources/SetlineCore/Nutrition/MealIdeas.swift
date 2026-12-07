@@ -34,8 +34,59 @@ public enum MealIdeas {
         public let goal: WeightGoal?
         /// The main meals still to come after this one, which keep their share.
         public let later: [Meal]
+        public let kind: Kind
+        /// Best first. Empty only for a kind with nothing that fits, so the
+        /// card can say so and offer the others.
         public let ideas: [Idea]
     }
+
+    /// What kind of idea is asked for. Best fit takes the recipes the meal
+    /// may be; every other kind looks through the whole collection — a quick
+    /// breakfast makes a fine late dinner — and keeps only its own kind.
+    public enum Kind: String, CaseIterable, Identifiable, Sendable {
+        case best, highProtein, quick, noCook, vegetarian, mealPrep
+
+        public var id: String { rawValue }
+
+        public var title: String {
+            switch self {
+            case .best: return "Best fit"
+            case .highProtein: return "High protein"
+            case .quick: return "Quick"
+            case .noCook: return "No cooking"
+            case .vegetarian: return "Vegetarian"
+            case .mealPrep: return "Meal prep"
+            }
+        }
+
+        /// How a sentence names its recipes: "No vegetarian recipe fits".
+        public var spoken: String {
+            switch self {
+            case .best: return ""
+            case .highProtein: return "high-protein"
+            case .quick: return "quick"
+            case .noCook: return "no-cook"
+            case .vegetarian: return "vegetarian"
+            case .mealPrep: return "meal-prep"
+            }
+        }
+
+        /// Whether a recipe is of this kind. High protein is at least 35 %
+        /// of the energy from protein; vegetarian takes plant-based too.
+        public func admits(_ recipe: Recipe) -> Bool {
+            switch self {
+            case .best: return true
+            case .highProtein: return recipe.energySplit.protein >= 0.35
+            case .quick: return recipe.tags.contains(.quick)
+            case .noCook: return recipe.tags.contains(.noCook)
+            case .vegetarian: return recipe.tags.contains(.vegetarian) || recipe.tags.contains(.plantBased)
+            case .mealPrep: return recipe.tags.contains(.mealPrep)
+            }
+        }
+    }
+
+    /// How many ideas the card can show: three at first, the rest on asking.
+    public static let most = 6
 
     /// Below this much left there is no card: what fits is a piece of fruit.
     public static let smallestLeft: Double = 150
@@ -95,8 +146,15 @@ public enum MealIdeas {
     }
 
     /// The recipes a meal may be: lunch and dinner stand in for each other;
-    /// a snack with room for more also takes the quick breakfasts.
-    static func candidates(for meal: Meal, budget: Double) -> [Recipe] {
+    /// a snack with room for more also takes the quick breakfasts. Any other
+    /// kind than best fit looks through every recipe of that kind.
+    static func candidates(for meal: Meal, budget: Double, kind: Kind = .best) -> [Recipe] {
+        guard kind == .best else {
+            // The meal's own recipes first, so equal scores keep them on top.
+            let all = Recipes.all.filter(kind.admits)
+            let own = meal == .preWorkout ? Meal.snack : meal
+            return all.filter { $0.meal == own } + all.filter { $0.meal != own }
+        }
         switch meal {
         case .ontbijt:
             return Recipes.for(.ontbijt)
@@ -111,11 +169,14 @@ public enum MealIdeas {
     }
 
     /// The card for `meal`, or nil when there is nothing to aim at: no
-    /// calorie target, too little left, or no recipe that fits.
+    /// calorie target, too little left, or no recipe at all that fits. A kind
+    /// with nothing that fits still gets its card, with no ideas, so the
+    /// other kinds stay one tap away.
     public static func suggest(
         meal: Meal,
         day: NutritionDay,
         goal: WeightGoal?,
+        kind: Kind = .best,
         now: Date = Date(),
         limit: Int = 3,
         calendar: Calendar = .current
@@ -128,13 +189,18 @@ public enum MealIdeas {
         let eaten = Set(day.entries.compactMap { Meal(rawValue: $0.meal) })
         let later = later(than: meal, eaten: eaten, now: now, calendar: calendar)
         let budget = budget(for: meal, caloriesLeft: left, later: later)
-        let ideas = pick(
-            for: meal, budget: budget, caloriesLeft: left,
-            proteinShare: proteinLeft.map { $0 * budget / left }, goal: goal, limit: limit
-        )
-        guard !ideas.isEmpty else { return nil }
+        let proteinShare = proteinLeft.map { $0 * budget / left }
+        let ideas = pick(for: meal, budget: budget, caloriesLeft: left, proteinShare: proteinShare,
+                         goal: goal, kind: kind, limit: limit)
+        if ideas.isEmpty {
+            // Nothing of this kind fits: the card stays only while best fit
+            // has something, to switch back to.
+            guard kind != .best,
+                  !pick(for: meal, budget: budget, caloriesLeft: left, proteinShare: proteinShare,
+                        goal: goal, kind: .best, limit: 1).isEmpty else { return nil }
+        }
         return Suggestion(meal: meal, budget: budget, caloriesLeft: left, proteinLeft: proteinLeft,
-                          goal: goal, later: later, ideas: ideas)
+                          goal: goal, later: later, kind: kind, ideas: ideas)
     }
 
     /// The best `limit` recipes for a budget, each at its best servings, and
@@ -148,11 +214,12 @@ public enum MealIdeas {
         caloriesLeft: Double,
         proteinShare: Double?,
         goal: WeightGoal?,
+        kind: Kind = .best,
         limit: Int
     ) -> [Idea] {
         let lean = lean(goal)
         var scored: [(score: Double, order: Int, idea: Idea)] = []
-        for (order, recipe) in candidates(for: meal, budget: budget).enumerated() {
+        for (order, recipe) in candidates(for: meal, budget: budget, kind: kind).enumerated() {
             var best: (score: Double, idea: Idea)?
             for servings in servingSteps where servings <= lean.maxServings {
                 guard let score = score(recipe, servings: servings, meal: meal, budget: budget,
@@ -165,7 +232,14 @@ public enum MealIdeas {
             }
             if let best { scored.append((best.score, order, best.idea)) }
         }
-        scored.sort { $0.score != $1.score ? $0.score > $1.score : $0.order < $1.order }
+        // A kind looks through every meal's recipes; the ones that suit this
+        // meal lead, so vegetarian dinner ideas start with a dinner.
+        func tier(_ idea: Idea) -> Int { kind == .best || suits(idea.recipe, meal) ? 0 : 1 }
+        scored.sort { left, right in
+            let (a, b) = (tier(left.idea), tier(right.idea))
+            if a != b { return a < b }
+            return left.score != right.score ? left.score > right.score : left.order < right.order
+        }
 
         var picked: [Idea] = []
         var used: Set<String> = []
@@ -177,6 +251,16 @@ public enum MealIdeas {
             picked.append(item.idea)
         }
         return picked
+    }
+
+    /// Whether a recipe is the kind of thing eaten at this meal: lunch and
+    /// dinner stand in for each other.
+    static func suits(_ recipe: Recipe, _ meal: Meal) -> Bool {
+        switch meal {
+        case .lunch, .avondeten: return recipe.meal == .lunch || recipe.meal == .avondeten
+        case .ontbijt: return recipe.meal == .ontbijt
+        case .snack, .preWorkout: return recipe.meal == .snack
+        }
     }
 
     /// How well a recipe at these servings answers the meal; nil when it

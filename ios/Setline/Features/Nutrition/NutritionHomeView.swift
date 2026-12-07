@@ -223,6 +223,10 @@ struct NutritionHomeView: View {
     /// Weight, goal and whether the eating fits it: where people look for it.
     /// Read again whenever the plan sheet closes.
     @State private var planRevision = 0
+    /// The kind of meal idea asked for, kept between visits.
+    @AppStorage("setline.mealIdeas.kind") private var ideaKind = MealIdeas.Kind.best.rawValue
+    /// Whether the ideas card shows all it has, or the first three.
+    @State private var moreIdeas = false
     private var planCard: some View {
         let _ = planRevision
         return NutritionPlanCard(
@@ -768,7 +772,8 @@ struct NutritionHomeView: View {
     @ViewBuilder
     private var mealIdeasSection: some View {
         let _ = planRevision
-        if isToday, let card = MealIdeas.suggest(meal: heroMeal, day: shown, goal: GoalPreference.goal, now: now) {
+        let kind = MealIdeas.Kind(rawValue: ideaKind) ?? .best
+        if isToday, let card = MealIdeas.suggest(meal: heroMeal, day: shown, goal: GoalPreference.goal, kind: kind, now: now, limit: MealIdeas.most) {
             VStack(alignment: .leading, spacing: SL.Space.s2) {
                 HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -801,10 +806,43 @@ struct NutritionHomeView: View {
                 }
                 .padding(.horizontal, SL.Space.s1)
 
+                ideaKinds(kind)
+
+                let shown = moreIdeas ? card.ideas : Array(card.ideas.prefix(Self.ideasFirst))
                 VStack(spacing: 0) {
-                    ForEach(Array(card.ideas.enumerated()), id: \.element.id) { index, idea in
+                    if shown.isEmpty {
+                        Text("No \(kind.spoken) recipe fits about \(app.display.kcal(Decimal(card.budget))) for \(card.meal.spoken). Try another kind.")
+                            .slBody()
+                            .foregroundStyle(SL.Ink.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, SL.Space.s4)
+                    }
+                    ForEach(Array(shown.enumerated()), id: \.element.id) { index, idea in
                         mealIdeaRow(idea, meal: card.meal)
                             .overlay(alignment: .top) { if index > 0 { SLHairline() } }
+                    }
+                    if card.ideas.count > Self.ideasFirst {
+                        Button {
+                            withAnimation(.easeOut(duration: SL.Motion.duration(SL.Motion.base, reduceMotion: reduceMotion))) {
+                                moreIdeas.toggle()
+                            }
+                        } label: {
+                            HStack(spacing: SL.Space.s2) {
+                                Text(moreIdeas ? "Show fewer" : "Show \(card.ideas.count - Self.ideasFirst) more")
+                                    .slBody(SL.Weight.semibold)
+                                    .foregroundStyle(SL.Ink.primary)
+                                Spacer(minLength: SL.Space.s2)
+                                SLGlyph(name: .chevronRight, size: 12)
+                                    .rotationEffect(.degrees(moreIdeas ? -90 : 90))
+                                    .foregroundStyle(SL.Ink.tertiary)
+                            }
+                            .frame(minHeight: SL.Space.hitMin)
+                            .padding(.vertical, SL.Space.s1)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .overlay(alignment: .top) { SLHairline() }
                     }
                 }
                 .padding(.horizontal, SL.Space.s4)
@@ -818,6 +856,36 @@ struct NutritionHomeView: View {
                     .padding(.horizontal, SL.Space.s1)
             }
         }
+    }
+
+    /// How many ideas show before "Show more".
+    private static let ideasFirst = 3
+
+    /// The kinds of idea, one row that scrolls to the screen's edges. The
+    /// choice is kept, and the row opens on it; a new kind starts again at
+    /// three ideas.
+    private func ideaKinds(_ kind: MealIdeas.Kind) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: SL.Space.s2) {
+                    ForEach(MealIdeas.Kind.allCases) { option in
+                        SLChip(title: option.title, look: option == kind ? .selected : .unselected, horizontalPadding: 14) {
+                            guard option != kind else { return }
+                            withAnimation(.easeOut(duration: SL.Motion.duration(SL.Motion.base, reduceMotion: reduceMotion))) {
+                                ideaKind = option.rawValue
+                                moreIdeas = false
+                            }
+                        }
+                        .id(option)
+                    }
+                }
+                .padding(.horizontal, SL.Space.gutterSession)
+            }
+            .onAppear { proxy.scrollTo(kind, anchor: .center) }
+        }
+        .padding(.horizontal, -SL.Space.gutterSession)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Kind of idea")
     }
 
     /// "900 kcal and 62 g protein left" — or, with meals still to come,
@@ -843,7 +911,14 @@ struct NutritionHomeView: View {
         let room = card.later.isEmpty
             ? ""
             : " Room is kept for \(card.later.map(\.spoken).joined(separator: " and "))."
-        return "\(lean)\(room) Servings are set to fit; tap one for the recipe."
+        let first: String
+        switch card.meal {
+        case .lunch, .avondeten: first = "lunches and dinners"
+        case .ontbijt: first = "breakfasts"
+        case .snack, .preWorkout: first = "snacks"
+        }
+        let kind = card.kind == .best ? "" : " \(card.kind.title) only, from every recipe: \(first) first."
+        return "\(lean)\(kind)\(room) Servings are set to fit; tap one for the recipe."
     }
 
     /// One idea: the photo, the name, the servings with what they give,

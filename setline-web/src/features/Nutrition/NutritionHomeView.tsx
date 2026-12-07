@@ -15,6 +15,7 @@ import { SLPrimaryButton, SLMotion, colorOpacity, spring } from "../../design/Se
 import { useReduceMotion } from "../../design/support";
 import { slFixed, slLineHeight } from "../../design/SLDynamicType";
 import { SLSound } from "../../design/SLSound";
+import { SLChip } from "../../design/components/SLChip";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLHairline, slBody, slLead, slMeta } from "../../design/components/SLText";
 import {
@@ -28,7 +29,7 @@ import { Schedule } from "../../core/Engine/Schedule";
 import { FoodIdea, FoodIdeas } from "../../core/Nutrition/FoodIdeas";
 import { FavoriteFood } from "../../core/Nutrition/FoodLookup";
 import { FoodMemory } from "../../core/Nutrition/FoodMemory";
-import { MealIdeas, type MealIdeas_Idea, type MealIdeas_Suggestion } from "../../core/Nutrition/MealIdeas";
+import { MealIdeas, MealIdeas_Kind, type MealIdeas_Idea, type MealIdeas_Suggestion } from "../../core/Nutrition/MealIdeas";
 import { Recipe } from "../../core/Nutrition/Recipes";
 import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { NutritionHistory, NutritionHistory_Day, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
@@ -139,6 +140,9 @@ const weekPages = 5;
 const chartHeight = 64;
 const chartLabel = 14;
 
+/** How many meal ideas show before "Show more". */
+const IDEAS_FIRST = 3;
+
 /**
  * Redesign 1c · Voeding. Amber appears once, and only when the account's own
  * log earns it: two or more whole days in a row under the protein target.
@@ -156,6 +160,11 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   const addedRef = useRef<string | undefined>(undefined);
   addedRef.current = addedIdea;
   const reduceMotion = useReduceMotion();
+  /** The kind of meal idea asked for, kept between visits. */
+  const [ideaKindRaw, setIdeaKindRaw] = useAppStorage<string>("setline.mealIdeas.kind", "best");
+  /** Whether the ideas card shows all it has, or the first three. */
+  const [moreIdeas, setMoreIdeas] = useState(false);
+  const ideaKindsRef = useRef<HTMLDivElement>(null);
   const scenePhase = useScenePhase();
 
   /**
@@ -828,7 +837,10 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
    * calorie target and enough left to plan a meal around; it follows every
    * item logged, so it is always about what is left now.
    */
-  const mealIdeas = isToday ? MealIdeas.suggest({ meal: heroMeal, day: shown, goal: GoalPreference.goal, now }) : undefined;
+  const ideaKind = MealIdeas_Kind.fromRawValue(ideaKindRaw) ?? "best";
+  const mealIdeas = isToday
+    ? MealIdeas.suggest({ meal: heroMeal, day: shown, goal: GoalPreference.goal, kind: ideaKind, now, limit: MealIdeas.most })
+    : undefined;
 
   /** "900 kcal and 62 g protein left" — or, with meals still to come, the part of it this meal is aimed at. */
   const ideasLeftLine = (card: MealIdeas_Suggestion): string => {
@@ -850,8 +862,18 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
         default: return "Balanced picks. Set a goal in Plan for ideas made for it.";
       }
     })();
+    const first = (() => {
+      switch (card.meal) {
+        case "Lunch":
+        case "Avondeten": return "lunches and dinners";
+        case "Ontbijt": return "breakfasts";
+        case "Snack":
+        case "Pre-workout": return "snacks";
+      }
+    })();
+    const kind = card.kind === "best" ? "" : ` ${MealIdeas_Kind.title(card.kind)} only, from every recipe: ${first} first.`;
     const room = card.later.length === 0 ? "" : ` Room is kept for ${card.later.map(Meal.spoken).join(" and ")}.`;
-    return `${lean}${room} Servings are set to fit; tap one for the recipe.`;
+    return `${lean}${kind}${room} Servings are set to fit; tap one for the recipe.`;
   };
 
   /** One idea: the photo, the name, the servings with what they give, and what is left after it. */
@@ -889,6 +911,55 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     );
   };
 
+  /** The kinds of idea, one row that scrolls to the screen's edges. The choice is kept, and the row opens on it; a new kind starts again at three ideas. */
+  const ideaKinds = (
+    <div
+      ref={ideaKindsRef}
+      role="group"
+      aria-label="Kind of idea"
+      style={{
+        alignSelf: "stretch",
+        display: "flex",
+        gap: SL.Space.s2,
+        overflowX: "auto",
+        scrollbarWidth: "none",
+        flexShrink: 0,
+        marginLeft: -SL.Space.gutterSession,
+        marginRight: -SL.Space.gutterSession,
+        paddingLeft: SL.Space.gutterSession,
+        paddingRight: SL.Space.gutterSession,
+      }}
+    >
+      {MealIdeas_Kind.allCases.map((option) => (
+        <SLChip
+          key={option}
+          title={MealIdeas_Kind.title(option)}
+          look={option === ideaKind ? "selected" : "unselected"}
+          horizontalPadding={14}
+          action={() => {
+            if (option === ideaKind) return;
+            setIdeaKindRaw(option);
+            setMoreIdeas(false);
+          }}
+        />
+      ))}
+    </div>
+  );
+
+  const shownIdeas = mealIdeas === undefined ? [] : moreIdeas ? mealIdeas.ideas : mealIdeas.ideas.slice(0, IDEAS_FIRST);
+
+  // The row opens on the kind that is kept, even when it is past the edge.
+  const hasIdeas = mealIdeas !== undefined;
+  useEffect(() => {
+    const row = ideaKindsRef.current;
+    const chip = row?.querySelector<HTMLElement>('[aria-pressed="true"]');
+    if (!row || !chip) return;
+    const a = row.getBoundingClientRect();
+    const b = chip.getBoundingClientRect();
+    row.scrollLeft += b.left - a.left - (a.width - b.width) / 2;
+    // Only when the card appears: a tap keeps the row where it was.
+  }, [hasIdeas]);
+
   const mealIdeasSection = mealIdeas && (
     <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
       <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
@@ -924,8 +995,37 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           </span>
         </Pressable>
       </HStack>
+      {ideaKinds}
       <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) }}>
-        {mealIdeas.ideas.map((idea, index) => mealIdeaRow(idea, mealIdeas.meal, index))}
+        {shownIdeas.length === 0 && (
+          <Text {...slBody()} color={SL.Ink.secondary} style={{ alignSelf: "stretch", paddingTop: SL.Space.s4, paddingBottom: SL.Space.s4 }}>
+            {`No ${MealIdeas_Kind.spoken(mealIdeas.kind)} recipe fits about ${kcal(mealIdeas.budget)} for ${Meal.spoken(mealIdeas.meal)}. Try another kind.`}
+          </Text>
+        )}
+        {shownIdeas.map((idea, index) => mealIdeaRow(idea, mealIdeas.meal, index))}
+        {mealIdeas.ideas.length > IDEAS_FIRST && (
+          <div style={{ position: "relative", alignSelf: "stretch" }}>
+            <SLHairline style={{ position: "absolute", top: 0, left: 0, right: 0 }} />
+            <Pressable
+              onPress={() => setMoreIdeas((more) => !more)}
+              style={{ display: "flex", width: "100%", alignItems: "center", gap: SL.Space.s2, minHeight: SL.Space.hitMin + 2 * SL.Space.s1, background: "transparent", textAlign: "left" }}
+            >
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} style={{ flex: "1 1 auto" }}>
+                {moreIdeas ? "Show fewer" : `Show ${mealIdeas.ideas.length - IDEAS_FIRST} more`}
+              </Text>
+              <span
+                aria-hidden
+                style={{
+                  display: "inline-flex",
+                  transform: `rotate(${moreIdeas ? -90 : 90}deg)`,
+                  transition: reduceMotion ? "none" : `transform ${SL.Motion.base}s ease-out`,
+                }}
+              >
+                <SLGlyph name="chevronRight" size={12} color={SL.Ink.tertiary} />
+              </span>
+            </Pressable>
+          </div>
+        )}
       </VStack>
       <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.meta }), paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
         {ideasWhy(mealIdeas)}

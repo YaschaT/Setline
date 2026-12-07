@@ -40,8 +40,68 @@ export interface MealIdeas_Suggestion {
   goal: WeightGoal | undefined;
   /** The main meals still to come after this one, which keep their share. */
   later: Meal[];
+  kind: MealIdeas_Kind;
+  /**
+   * Best first. Empty only for a kind with nothing that fits, so the card
+   * can say so and offer the others.
+   */
   ideas: MealIdeas_Idea[];
 }
+
+/**
+ * What kind of idea is asked for. Best fit takes the recipes the meal may be;
+ * every other kind looks through the whole collection — a quick breakfast
+ * makes a fine late dinner — and keeps only its own kind.
+ */
+export type MealIdeas_Kind = "best" | "highProtein" | "quick" | "noCook" | "vegetarian" | "mealPrep";
+
+export const MealIdeas_Kind = {
+  allCases: ["best", "highProtein", "quick", "noCook", "vegetarian", "mealPrep"] as MealIdeas_Kind[],
+
+  /** `Kind(rawValue:)`. */
+  fromRawValue(rawValue: string): MealIdeas_Kind | undefined {
+    return (MealIdeas_Kind.allCases as string[]).includes(rawValue) ? (rawValue as MealIdeas_Kind) : undefined;
+  },
+
+  title(self: MealIdeas_Kind): string {
+    switch (self) {
+      case "best": return "Best fit";
+      case "highProtein": return "High protein";
+      case "quick": return "Quick";
+      case "noCook": return "No cooking";
+      case "vegetarian": return "Vegetarian";
+      case "mealPrep": return "Meal prep";
+    }
+  },
+
+  /** How a sentence names its recipes: "No vegetarian recipe fits". */
+  spoken(self: MealIdeas_Kind): string {
+    switch (self) {
+      case "best": return "";
+      case "highProtein": return "high-protein";
+      case "quick": return "quick";
+      case "noCook": return "no-cook";
+      case "vegetarian": return "vegetarian";
+      case "mealPrep": return "meal-prep";
+    }
+  },
+
+  /**
+   * Whether a recipe is of this kind. High protein is at least 35 % of the
+   * energy from protein; vegetarian takes plant-based too.
+   */
+  admits(self: MealIdeas_Kind, recipe: Recipe): boolean {
+    const tags = Recipe.tags(recipe);
+    switch (self) {
+      case "best": return true;
+      case "highProtein": return Recipe.energySplit(recipe).protein >= 0.35;
+      case "quick": return tags.includes("Under 10 min");
+      case "noCook": return tags.includes("No cooking");
+      case "vegetarian": return tags.includes("Vegetarian") || tags.includes("Plant-based");
+      case "mealPrep": return tags.includes("Meal prep");
+    }
+  },
+};
 
 /**
  * How a goal leans. `fill` is the share of the budget aimed at, `over` the
@@ -59,6 +119,9 @@ interface Lean {
 export const MealIdeas = {
   /** Below this much left there is no card: what fits is a piece of fruit. */
   smallestLeft: 150,
+
+  /** How many ideas the card can show: three at first, the rest on asking. */
+  most: 6,
 
   /** The day's main meals, in the order they are eaten. */
   mainMeals: [Meal.ontbijt, Meal.lunch, Meal.avondeten] as Meal[],
@@ -114,9 +177,16 @@ export const MealIdeas = {
 
   /**
    * The recipes a meal may be: lunch and dinner stand in for each other;
-   * a snack with room for more also takes the quick breakfasts.
+   * a snack with room for more also takes the quick breakfasts. Any other
+   * kind than best fit looks through every recipe of that kind.
    */
-  candidates(meal: Meal, budget: number): Recipe[] {
+  candidates(meal: Meal, budget: number, kind: MealIdeas_Kind = "best"): Recipe[] {
+    if (kind !== "best") {
+      // The meal's own recipes first, so equal scores keep them on top.
+      const all = Recipes.all.filter((recipe) => MealIdeas_Kind.admits(kind, recipe));
+      const own = meal === Meal.preWorkout ? Meal.snack : meal;
+      return [...all.filter((r) => r.meal === own), ...all.filter((r) => r.meal !== own)];
+    }
     switch (meal) {
       case "Ontbijt":
         return Recipes.for(Meal.ontbijt);
@@ -134,11 +204,35 @@ export const MealIdeas = {
     }
   },
 
+  /** Whether a recipe is the kind of thing eaten at this meal: lunch and dinner stand in for each other. */
+  suits(recipe: Recipe, meal: Meal): boolean {
+    switch (meal) {
+      case "Lunch":
+      case "Avondeten":
+        return recipe.meal === Meal.lunch || recipe.meal === Meal.avondeten;
+      case "Ontbijt":
+        return recipe.meal === Meal.ontbijt;
+      case "Snack":
+      case "Pre-workout":
+        return recipe.meal === Meal.snack;
+    }
+  },
+
   /**
    * The card for `meal`, or undefined when there is nothing to aim at: no
-   * calorie target, too little left, or no recipe that fits.
+   * calorie target, too little left, or no recipe at all that fits. A kind
+   * with nothing that fits still gets its card, with no ideas, so the other
+   * kinds stay one tap away.
    */
-  suggest(a: { meal: Meal; day: NutritionDay; goal: WeightGoal | undefined; now?: Date; limit?: number }): MealIdeas_Suggestion | undefined {
+  suggest(a: {
+    meal: Meal;
+    day: NutritionDay;
+    goal: WeightGoal | undefined;
+    kind?: MealIdeas_Kind;
+    now?: Date;
+    limit?: number;
+  }): MealIdeas_Suggestion | undefined {
+    const kind = a.kind ?? "best";
     const now = a.now ?? new Date();
     const limit = a.limit ?? 3;
     if (!NutritionDay.hasTarget(a.day)) return undefined;
@@ -152,16 +246,17 @@ export const MealIdeas = {
     }));
     const later = MealIdeas.later({ than: a.meal, eaten, now });
     const budget = MealIdeas.budget({ for: a.meal, caloriesLeft: left, later });
-    const ideas = MealIdeas.pick({
-      for: a.meal,
-      budget,
-      caloriesLeft: left,
-      proteinShare: proteinLeft !== undefined ? (proteinLeft * budget) / left : undefined,
-      goal: a.goal,
-      limit,
-    });
-    if (ideas.length === 0) return undefined;
-    return { meal: a.meal, budget, caloriesLeft: left, proteinLeft, goal: a.goal, later, ideas };
+    const proteinShare = proteinLeft !== undefined ? (proteinLeft * budget) / left : undefined;
+    const ideas = MealIdeas.pick({ for: a.meal, budget, caloriesLeft: left, proteinShare, goal: a.goal, kind, limit });
+    if (ideas.length === 0) {
+      // Nothing of this kind fits: the card stays only while best fit has
+      // something, to switch back to.
+      if (kind === "best") return undefined;
+      if (MealIdeas.pick({ for: a.meal, budget, caloriesLeft: left, proteinShare, goal: a.goal, kind: "best", limit: 1 }).length === 0) {
+        return undefined;
+      }
+    }
+    return { meal: a.meal, budget, caloriesLeft: left, proteinLeft, goal: a.goal, later, kind, ideas };
   },
 
   /**
@@ -177,11 +272,13 @@ export const MealIdeas = {
     caloriesLeft: number;
     proteinShare: number | undefined;
     goal: WeightGoal | undefined;
+    kind?: MealIdeas_Kind;
     limit: number;
   }): MealIdeas_Idea[] {
+    const kind = a.kind ?? "best";
     const lean = MealIdeas.lean(a.goal);
     const scored: { score: number; order: number; idea: MealIdeas_Idea }[] = [];
-    MealIdeas.candidates(a.for, a.budget).forEach((recipe, order) => {
+    MealIdeas.candidates(a.for, a.budget, kind).forEach((recipe, order) => {
       let best: { score: number; idea: MealIdeas_Idea } | undefined;
       for (const servings of MealIdeas.servingSteps) {
         if (servings > lean.maxServings) continue;
@@ -194,7 +291,14 @@ export const MealIdeas = {
       }
       if (best !== undefined) scored.push({ score: best.score, order, idea: best.idea });
     });
-    scored.sort((left, right) => (left.score !== right.score ? right.score - left.score : left.order - right.order));
+    // A kind looks through every meal's recipes; the ones that suit this
+    // meal lead, so vegetarian dinner ideas start with a dinner.
+    const tier = (idea: MealIdeas_Idea) => (kind === "best" || MealIdeas.suits(idea.recipe, a.for) ? 0 : 1);
+    scored.sort((left, right) => {
+      const t = tier(left.idea) - tier(right.idea);
+      if (t !== 0) return t;
+      return left.score !== right.score ? right.score - left.score : left.order - right.order;
+    });
 
     const picked: MealIdeas_Idea[] = [];
     const used = new Set<string>();
