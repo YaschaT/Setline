@@ -1,13 +1,13 @@
 // FoodHistorySheet.swift — everything that was logged, a month at a time.
 //
-// On top, the month as a calendar: a day with food on it is filled, with a
-// dot for how it landed against the kcal goal — lime on it, white a normal
-// swing either way, amber further off, a ring when it was only partly
-// logged. Under it every logged day of that month, newest first: what it
-// came to, from what hour to what hour, and each food at the time it was
-// logged. A day in the calendar scrolls to it; "Edit this day" shows it on
-// the Nutrition screen, where it can be added to and changed.
-import { useState, type CSSProperties, type ReactNode } from "react";
+// On top, the month as a calendar: a day with food on it is filled, and a
+// dot marks only what stands out — lime on target, amber well off, a ring
+// when it was only partly logged. Under it the month in three numbers, then
+// every logged day, newest first, folded to one line: what it came to and
+// how it landed. A day opens to its foods, each at the time it was logged;
+// a day in the calendar opens it and scrolls to it. "Edit this day" shows
+// it on the Nutrition screen, where it can be added to and changed.
+import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { SL, slFont, slNumerals } from "../../design/tokens";
 import { HStack, Spacer, Text, VStack } from "../../design/swiftui";
 import { colorOpacity } from "../../design/SetlineTokens";
@@ -75,6 +75,10 @@ export function FoodHistorySheet({ onOpen, onClose }: {
   const kcal = (v: number) => NumberDisplay.kcal(display, v);
   /** The month on show, as its first day. */
   const [month, setMonth] = useState(() => firstOfMonth(new Date()));
+  /** The days opened to their foods, by date key. */
+  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  /** A day picked in the calendar, to scroll to once it is open; a new object each pick, so picking it again scrolls again. */
+  const [scrollTo, setScrollTo] = useState<{ key: string } | undefined>(undefined);
 
   const target = app.targets?.calories ?? 0;
   const hasGoal = target > 0;
@@ -146,15 +150,13 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     </SLPress>
   );
 
-  const markInk = (day: LoggedDay): string => {
+  const markInk = (day: LoggedDay): string | undefined => {
     if (day.fit.kind === "onGoal") return SL.Signal.action;
-    if (day.isToday && day.fit.kind === "short") return SL.Ink.secondary;
-    if (NutritionHistory_KcalFit.isMeaningful(day.fit)) return SL.Signal.attention;
-    if (day.fit.kind === "noGoal") return SL.Ink.secondary;
-    return colorOpacity(SL.Ink.primary, 0.75);
+    if (day.isToday && day.fit.kind === "short") return undefined;
+    return NutritionHistory_KcalFit.isMeaningful(day.fit) ? SL.Signal.attention : undefined;
   };
 
-  /** The dot under a day: how it landed, at a glance. */
+  /** The dot under a day, only where it stands out: on target, well off, or partly logged. A day a little either side keeps just its fill. */
   const mark = (day: LoggedDay | undefined) => {
     const base: CSSProperties = { width: 6, height: 6, borderRadius: "50%", boxSizing: "border-box" };
     if (!day) return <span aria-hidden style={base} />;
@@ -181,33 +183,6 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     }
   };
 
-  const fitChip = (day: LoggedDay) => {
-    const c = chip(day);
-    if (!c) return null;
-    return (
-      <span
-        style={{
-          ...slFont(SL.TypeSize.micro, SL.Weight.semibold),
-          ...slNumerals,
-          color: c.ink,
-          display: "inline-flex",
-          alignItems: "center",
-          gap: 3,
-          paddingLeft: SL.Space.s2,
-          paddingRight: SL.Space.s2,
-          minHeight: 24,
-          borderRadius: SL.Radius.pill,
-          background: colorOpacity(c.ink, 0.14),
-          whiteSpace: "nowrap",
-          flexShrink: 0,
-        }}
-      >
-        {c.check && <SLGlyph name="check" size={10} fixed />}
-        {c.text}
-      </span>
-    );
-  };
-
   const cellLabel = (date: Date, day: LoggedDay | undefined, isToday: boolean) => {
     const name = isToday ? "Today" : formatEnUS(date, "EEEE d MMMM");
     if (!day) return `${name}, nothing logged`;
@@ -215,10 +190,23 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     return `${name}, ${kcal(rounded(day.summary.calories))}${c ? `, ${c.text}` : ""}`;
   };
 
-  /** Scrolls the list to a day. */
+  /** Opens a day and scrolls the list to it. */
   const show = (key: string) => {
-    document.getElementById(anchor(key))?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+    setOpen((was) => new Set(was).add(key));
+    setScrollTo({ key });
   };
+  useEffect(() => {
+    if (scrollTo === undefined) return;
+    document.getElementById(anchor(scrollTo.key))?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
+  }, [scrollTo, reduceMotion]);
+
+  const toggle = (key: string) =>
+    setOpen((was) => {
+      const next = new Set(was);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
   const dayCell = (number: number) => {
     const date = new Date(month.getFullYear(), month.getMonth(), number);
@@ -269,36 +257,42 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     );
   })();
 
-  /** "12 days logged · 5 on target", and the month's average of whole days. */
+  /** The month in three numbers: days logged, days on target, and the average of its whole days. */
   const monthSummary = (() => {
     const complete = days.filter((d) => !d.isToday && d.fit.kind !== "partial");
     const onTarget = days.filter((d) => d.fit.kind === "onGoal").length;
     const average = complete.length === 0 ? undefined : complete.reduce((t, d) => t + d.summary.calories, 0) / complete.length;
-    let headline = `${days.length} ${days.length === 1 ? "day" : "days"} logged`;
-    if (hasGoal && days.length > 0) headline += ` · ${onTarget} on target`;
+    const stats: [string, string][] = [[`${days.length}`, days.length === 1 ? "day logged" : "days logged"]];
+    if (hasGoal) stats.push([`${onTarget}`, "on target"]);
+    if (average !== undefined) stats.push([whole(rounded(average)), "kcal a day"]);
+    let spoken = `${days.length} ${days.length === 1 ? "day" : "days"} logged`;
+    if (hasGoal) spoken += `, ${onTarget} on target`;
+    if (average !== undefined) {
+      spoken += `, ${kcal(rounded(average))} a day on average over ${complete.length} whole ${complete.length === 1 ? "day" : "days"}`;
+    }
     return (
-      <VStack alignment="leading" spacing={2} style={{ paddingTop: SL.Space.s1 }}>
-        <Text {...slBody(SL.Weight.semibold)} numerals color={SL.Ink.primary}>
-          {headline}
-        </Text>
-        {average !== undefined && (
-          <Text {...slMeta()} numerals color={SL.Ink.secondary}>
-            {`${whole(rounded(average))} kcal a day on average, over ${complete.length} whole ${complete.length === 1 ? "day" : "days"}`}
-          </Text>
-        )}
-      </VStack>
+      <div role="group" aria-label={spoken} style={{ display: "flex", alignItems: "flex-start", gap: SL.Space.s3, alignSelf: "stretch" }}>
+        {stats.map(([value, label]) => (
+          <div key={label} aria-hidden style={{ flex: "1 1 0", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+            <span style={{ ...slFont(SL.TypeSize.lead, SL.Weight.bold), ...slNumerals, color: SL.Ink.primary }}>{value}</span>
+            <Text {...slMeta()} color={SL.Ink.secondary}>
+              {label}
+            </Text>
+          </div>
+        ))}
+      </div>
     );
   })();
 
+  /** Only the marks there are: a day a little off has none. */
   const legend = (() => {
     const items: [string, string, boolean][] = [
       ["On target", SL.Signal.action, false],
-      ["A bit off", colorOpacity(SL.Ink.primary, 0.75), false],
-      ["Further off", SL.Signal.attention, false],
+      ["Well off", SL.Signal.attention, false],
       ["Partly logged", SL.Ink.secondary, true],
     ];
     return (
-      <div aria-hidden style={{ display: "flex", flexWrap: "wrap", columnGap: SL.Space.s3, rowGap: SL.Space.s1 }}>
+      <div aria-hidden style={{ display: "flex", flexWrap: "wrap", columnGap: SL.Space.s4, rowGap: SL.Space.s1 }}>
         {items.map(([label, ink, ring]) => (
           <span key={label} style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
             <span style={{ width: 6, height: 6, borderRadius: "50%", boxSizing: "border-box", ...(ring ? { border: `1.2px solid ${ink}` } : { background: ink }) }} />
@@ -333,8 +327,9 @@ export function FoodHistorySheet({ onOpen, onClose }: {
         </div>
         {monthGrid}
       </VStack>
-      {monthSummary}
       {hasGoal && legend}
+      <SLHairline />
+      {monthSummary}
     </VStack>
   );
 
@@ -348,62 +343,77 @@ export function FoodHistorySheet({ onOpen, onClose }: {
 
   // MARK: - A day
 
-  /** The day against its goal: white until it is reached, lime on it, amber only once it is well past. */
-  const kcalBar = (day: LoggedDay) => {
-    const share = target > 0 ? Math.min(1, day.summary.calories / target) : 0;
-    const fit = day.fit;
-    const ink =
-      fit.kind === "onGoal" ? SL.Signal.action
-      : fit.kind === "over" && fit.meaningful ? SL.Signal.attention
-      : fit.kind === "partial" ? SL.Ink.secondary
-      : SL.Ink.primary;
-    return (
-      <div aria-hidden style={{ position: "relative", height: 4, borderRadius: 2, background: SL.Surface.raised2, alignSelf: "stretch", overflow: "hidden" }}>
-        <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: `max(4px, ${share * 100}%)`, borderRadius: 2, background: ink }} />
-      </div>
-    );
-  };
-
   const grams = (v: number) => `${whole(rounded(v))} g`;
 
-  const dayHead = (day: LoggedDay) => {
+  /** How a day landed, in words, in its colour: lime only on target. */
+  const fitLabel = (c: Chip) => (
+    <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), ...slNumerals, color: c.ink, display: "inline-flex", alignItems: "center", gap: 3, whiteSpace: "nowrap" }}>
+      {c.check && <SLGlyph name="check" size={10} fixed />}
+      {c.text}
+    </span>
+  );
+
+  /** A day folded to one line: when, how many foods and how much protein; what it came to and how it landed. A tap opens its foods. */
+  const dayRow = (day: LoggedDay) => {
     const summary = day.summary;
     const count = summary.entries.length;
-    const meta = [timeSpan(summary.entries), `${count} ${count === 1 ? "food" : "foods"}`].filter((s): s is string => s !== undefined).join(" · ");
+    const isOpen = open.has(day.key);
+    const meta = `${count} ${count === 1 ? "food" : "foods"} · ${grams(summary.protein)} protein`;
+    const fit = chip(day);
+    const label = [dayTitle(day.date), kcal(rounded(summary.calories)), fit?.text, meta].filter((s): s is string => s !== undefined).join(", ");
     return (
-      <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch", alignItems: "stretch", padding: `${SL.Space.s4}px ${SL.Space.s4}px ${SL.Space.s3}px` }}>
-        <div style={{ display: "flex", alignItems: "baseline", flexWrap: "wrap", columnGap: SL.Space.s2 }}>
-          <Text as="h3" {...slLead()} color={SL.Ink.primary} style={{ flex: "1 1 auto" }}>
-            {dayTitle(day.date)}
-          </Text>
-          <span style={{ ...slNumerals, whiteSpace: "nowrap" }}>
-            <span style={{ ...slFont(SL.TypeSize.lead, SL.Weight.bold), color: SL.Ink.primary }}>{whole(rounded(summary.calories))}</span>
-            <span style={{ ...slFont(SL.TypeSize.meta, SL.Weight.medium), color: SL.Ink.secondary }}> kcal</span>
+      <SLPress
+        scale={0.98}
+        aria-label={`${label}. ${isOpen ? "Hides" : "Shows"} its foods`}
+        aria-expanded={isOpen}
+        onPress={() => toggle(day.key)}
+        style={{ display: "flex", width: "100%", textAlign: "left" }}
+      >
+        <HStack spacing={SL.Space.s3} style={{ flex: "1 1 auto", minWidth: 0, minHeight: 60, padding: `${SL.Space.s3}px ${SL.Space.s4}px` }}>
+          <div aria-hidden style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexWrap: "wrap", alignItems: "flex-start", columnGap: SL.Space.s2, rowGap: 2 }}>
+            <div style={{ flex: "1 1 auto", minWidth: 0, display: "flex", flexDirection: "column", gap: 2 }}>
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+                {dayTitle(day.date)}
+              </Text>
+              <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                {meta}
+              </Text>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", alignItems: "flex-end", gap: 2, flexShrink: 0, marginLeft: "auto" }}>
+              <span style={{ ...slFont(SL.TypeSize.body, SL.Weight.semibold), ...slNumerals, color: SL.Ink.primary, whiteSpace: "nowrap" }}>{kcal(rounded(summary.calories))}</span>
+              {fit && fitLabel(fit)}
+            </div>
+          </div>
+          <span
+            aria-hidden
+            style={{
+              width: 24,
+              height: 24,
+              flexShrink: 0,
+              borderRadius: "50%",
+              display: "grid",
+              placeItems: "center",
+              background: isOpen ? SL.Surface.raised2 : "transparent",
+              transform: `rotate(${isOpen ? 180 : 0}deg)`,
+              transition: reduceMotion ? "none" : `transform ${SL.Motion.base}s ease-out`,
+            }}
+          >
+            <SLGlyph name="chevronDown" size={12} color={isOpen ? SL.Ink.primary : SL.Ink.tertiary} />
           </span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: SL.Space.s2 }}>
-          <Text {...slMeta()} numerals color={SL.Ink.secondary} style={{ flex: "1 1 auto" }}>
-            {meta}
-          </Text>
-          {fitChip(day)}
-        </div>
-        {hasGoal && kcalBar(day)}
-        <Text {...slMeta()} numerals color={SL.Ink.secondary}>
-          {`${grams(summary.protein)} protein · ${grams(summary.carbs)} carbs · ${grams(summary.fat)} fat`}
-        </Text>
-      </VStack>
+        </HStack>
+      </SLPress>
     );
   };
 
   /** One food: when, what and how much, and what it came to. */
   const item = (entry: NutritionEntry, timed: boolean, showsTime: boolean) => {
     const at = time(entry);
-    const detail = [NutritionEntry.portion(entry), `${whole(rounded(entry.protein))} g protein`].filter((s): s is string => s !== undefined).join(" · ");
+    const portion = NutritionEntry.portion(entry);
     const label = [at ? `At ${at}` : undefined, entry.name, NutritionEntry.portion(entry), kcal(rounded(entry.calories))]
       .filter((s): s is string => s !== undefined)
       .join(", ");
     return (
-      <div key={entry.id} role="listitem" aria-label={label} style={{ display: "flex", alignItems: "center", gap: SL.Space.s3, paddingTop: 6, paddingBottom: 6 }}>
+      <div key={entry.id} role="listitem" aria-label={label} style={{ display: "flex", alignItems: "center", gap: SL.Space.s3, paddingTop: 5, paddingBottom: 5 }}>
         {timed && (
           <span aria-hidden style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), ...slNumerals, color: at ? SL.Ink.secondary : SL.Ink.tertiary, width: timeWidth, flexShrink: 0, whiteSpace: "nowrap" }}>
             {showsTime ? at ?? "–" : ""}
@@ -413,9 +423,11 @@ export function FoodHistorySheet({ onOpen, onClose }: {
           <Text {...slBody()} color={SL.Ink.primary} lineLimit={2}>
             {entry.name}
           </Text>
-          <Text {...slMeta()} numerals color={SL.Ink.secondary}>
-            {slUnbroken(detail)}
-          </Text>
+          {portion !== undefined && (
+            <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+              {slUnbroken(portion)}
+            </Text>
+          )}
         </div>
         <span aria-hidden style={{ ...slFont(SL.TypeSize.body, SL.Weight.semibold), ...slNumerals, color: SL.Ink.primary, whiteSpace: "nowrap", flexShrink: 0 }}>
           {whole(rounded(entry.calories))}
@@ -426,9 +438,8 @@ export function FoodHistorySheet({ onOpen, onClose }: {
 
   const mealBlock = (section: MealSection, timed: boolean) => (
     <div key={MealSection.id(section)} style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
-      <SLHairline />
-      <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", padding: `0 ${SL.Space.s4}px ${SL.Space.s2}px` }}>
-        <div style={{ display: "flex", alignItems: "baseline", gap: SL.Space.s2, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s1 }}>
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", padding: `0 ${SL.Space.s4}px ${SL.Space.s1}px` }}>
+        <div style={{ display: "flex", alignItems: "baseline", gap: SL.Space.s2, paddingTop: SL.Space.s2, paddingBottom: 2 }}>
           <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} tracking={SL.TypeSize.micro * 0.06} color={SL.Ink.secondary} style={{ flex: "1 1 auto" }}>
             {section.title.toUpperCase()}
           </Text>
@@ -463,35 +474,45 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     </button>
   );
 
-  const dayCard = (day: LoggedDay): ReactNode => {
-    const sections = NutritionDay.sections(day.summary).filter((s) => !MealSection.isEmpty(s));
-    const timed = day.summary.entries.some((e) => time(e) !== undefined);
+  /** An open day: its other macros and its hours, each meal's foods, and the way to change it. */
+  const dayDetail = (day: LoggedDay) => {
+    const summary = day.summary;
+    const sections = NutritionDay.sections(summary).filter((s) => !MealSection.isEmpty(s));
+    const timed = summary.entries.some((e) => time(e) !== undefined);
+    // Protein is on the line above.
+    const line = [`${grams(summary.carbs)} carbs · ${grams(summary.fat)} fat`, timeSpan(summary.entries)]
+      .filter((s): s is string => s !== undefined)
+      .join(" · ");
     return (
-      <section
-        key={day.key}
-        id={anchor(day.key)}
-        aria-label={dayTitle(day.date)}
-        style={{ display: "flex", flexDirection: "column", alignItems: "stretch", scrollMarginTop: SL.Space.s2, ...well }}
-      >
-        {dayHead(day)}
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
+        <Text {...slMeta()} numerals color={SL.Ink.secondary} style={{ padding: `0 ${SL.Space.s4}px ${SL.Space.s1}px` }}>
+          {line}
+        </Text>
         {sections.map((section) => mealBlock(section, timed))}
-        <SLHairline />
+        <SLHairline style={{ marginLeft: SL.Space.s4, marginRight: SL.Space.s4 }} />
         {editButton(day)}
-      </section>
+      </div>
     );
   };
+
+  /** Every logged day of the month, one line each, in one well. */
+  const dayList = (
+    <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", ...well }}>
+      {days.map((day, index): ReactNode => (
+        <section key={day.key} id={anchor(day.key)} aria-label={dayTitle(day.date)} style={{ display: "flex", flexDirection: "column", alignItems: "stretch", scrollMarginTop: SL.Space.s2 }}>
+          {index > 0 && <SLHairline />}
+          {dayRow(day)}
+          {open.has(day.key) && dayDetail(day)}
+        </section>
+      ))}
+    </div>
+  );
 
   return (
     <SLSheet title="History" subtitle={subtitle} onClose={onClose}>
       <VStack alignment="leading" spacing={SL.Space.s5} style={{ alignSelf: "stretch", alignItems: "stretch", paddingTop: SL.Space.s2 }}>
         {monthCard}
-        {days.length === 0 ? (
-          emptyMonth
-        ) : (
-          <VStack alignment="leading" spacing={SL.Space.s4} style={{ alignSelf: "stretch", alignItems: "stretch" }}>
-            {days.map(dayCard)}
-          </VStack>
-        )}
+        {days.length === 0 ? emptyMonth : dayList}
       </VStack>
     </SLSheet>
   );
