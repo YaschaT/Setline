@@ -375,7 +375,7 @@ struct FoodHistorySheet: View {
                     ForEach(rows, id: \.title) { introLine($0) }
                 }
             }
-            Text("Tap a day to see what you ate and when.")
+            Text("Tap a day to see what you ate and when, split into the same four meals as on Nutrition: breakfast, lunch, dinner and snacks.")
                 .slMeta()
                 .foregroundStyle(SL.Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -531,11 +531,12 @@ struct FoodHistorySheet: View {
         .accessibilityAddTraits(.isButton)
     }
 
-    /// An open day: its other macros and its hours, each meal's foods, and
-    /// the way to change it.
+    /// An open day: its other macros and its hours, its four meals with
+    /// their foods, and the way to change it. All four, always, as on the
+    /// Meals card, so a meal left out reads as not logged.
     private func dayDetail(_ day: LoggedDay) -> some View {
         let summary = day.summary
-        let sections = summary.sections.filter { !$0.isEmpty }
+        let sections = summary.sections
         let line = [
             // Protein is on the line above.
             "\(grams(summary.carbs)) carbs · \(grams(summary.fat)) fat",
@@ -594,28 +595,37 @@ struct FoodHistorySheet: View {
     }
 
     /// A meal as the Meals card draws it: its icon, name and what it came
-    /// to, then its foods under the name.
+    /// to, then its foods under the name. One with nothing in it is a quiet
+    /// line of its own.
     private func mealBlock(_ section: MealSection) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let empty = section.isEmpty
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: SL.Space.s3) {
                 Image(systemName: Self.mealSymbol(section.meal))
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(SL.Ink.secondary)
+                    .foregroundStyle(empty ? SL.Ink.tertiary : SL.Ink.secondary)
                     .frame(width: Self.mealIconWidth)
                     .accessibilityHidden(true)
                 Text(section.title)
                     .slBody(SL.Weight.semibold)
-                    .foregroundStyle(SL.Ink.primary)
+                    .foregroundStyle(empty ? SL.Ink.secondary : SL.Ink.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: SL.Space.s2)
-                Text(app.display.kcal(Decimal(section.calories.rounded())))
-                    .slBody(SL.Weight.semibold)
-                    .slNumerals()
-                    .foregroundStyle(SL.Ink.primary)
-                    .fixedSize()
+                if empty {
+                    Text("Nothing logged")
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.tertiary)
+                        .fixedSize()
+                } else {
+                    Text(app.display.kcal(Decimal(section.calories.rounded())))
+                        .slBody(SL.Weight.semibold)
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize()
+                }
             }
             .padding(.top, SL.Space.s3)
-            .padding(.bottom, SL.Space.s1)
+            .padding(.bottom, empty ? SL.Space.s2 : SL.Space.s1)
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
             ForEach(section.entries) { entry in
@@ -623,7 +633,7 @@ struct FoodHistorySheet: View {
             }
         }
         .padding(.horizontal, SL.Space.s4)
-        .padding(.bottom, SL.Space.s2)
+        .padding(.bottom, empty ? SL.Space.s1 : SL.Space.s2)
     }
 
     private static let mealIconWidth: CGFloat = 22

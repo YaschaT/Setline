@@ -384,7 +384,7 @@ export function FoodHistorySheet({ onOpen, onClose }: {
           </div>
         )}
         <Text {...slMeta()} color={SL.Ink.secondary}>
-          Tap a day to see what you ate and when.
+          Tap a day to see what you ate and when, split into the same four meals as on Nutrition: breakfast, lunch, dinner and snacks.
         </Text>
         <SLPress scale={0.96} onPress={() => setIntroSeen(true)}>
           <span
@@ -544,25 +544,34 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     );
   };
 
-  /** A meal as the Meals card draws it: its icon, name and what it came to, then its foods under the name. */
-  const mealBlock = (section: MealSection) => (
-    <div key={MealSection.id(section)} style={{ display: "flex", flexDirection: "column", alignItems: "stretch", padding: `0 ${SL.Space.s4}px ${SL.Space.s2}px` }}>
-      <div role="heading" aria-level={4} style={{ display: "flex", alignItems: "center", gap: SL.Space.s3, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s1 }}>
-        <span aria-hidden style={{ width: mealIconWidth, flexShrink: 0, display: "grid", placeItems: "center" }}>
-          <SFSymbol name={mealSymbol(section.meal)} size={15} weight={600} color={SL.Ink.secondary} />
-        </span>
-        <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} style={{ flex: "1 1 auto", minWidth: 0 }}>
-          {section.title}
-        </Text>
-        <span style={{ ...slFont(SL.TypeSize.body, SL.Weight.semibold), ...slNumerals, color: SL.Ink.primary, whiteSpace: "nowrap", flexShrink: 0 }}>
-          {kcal(rounded(section.calories))}
-        </span>
+  /** A meal as the Meals card draws it: its icon, name and what it came to, then its foods under the name. One with nothing in it is a quiet line of its own. */
+  const mealBlock = (section: MealSection) => {
+    const empty = MealSection.isEmpty(section);
+    return (
+      <div style={{ display: "flex", flexDirection: "column", alignItems: "stretch", padding: `0 ${SL.Space.s4}px ${empty ? SL.Space.s1 : SL.Space.s2}px` }}>
+        <div role="heading" aria-level={4} style={{ display: "flex", alignItems: "center", gap: SL.Space.s3, paddingTop: SL.Space.s3, paddingBottom: empty ? SL.Space.s2 : SL.Space.s1 }}>
+          <span aria-hidden style={{ width: mealIconWidth, flexShrink: 0, display: "grid", placeItems: "center" }}>
+            <SFSymbol name={mealSymbol(section.meal)} size={15} weight={600} color={empty ? SL.Ink.tertiary : SL.Ink.secondary} />
+          </span>
+          <Text {...slBody(SL.Weight.semibold)} color={empty ? SL.Ink.secondary : SL.Ink.primary} style={{ flex: "1 1 auto", minWidth: 0 }}>
+            {section.title}
+          </Text>
+          {empty ? (
+            <span style={{ ...slFont(SL.TypeSize.meta), color: SL.Ink.tertiary, whiteSpace: "nowrap", flexShrink: 0 }}>Nothing logged</span>
+          ) : (
+            <span style={{ ...slFont(SL.TypeSize.body, SL.Weight.semibold), ...slNumerals, color: SL.Ink.primary, whiteSpace: "nowrap", flexShrink: 0 }}>
+              {kcal(rounded(section.calories))}
+            </span>
+          )}
+        </div>
+        {!empty && (
+          <div role="list" style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
+            {section.entries.map((entry) => item(entry))}
+          </div>
+        )}
       </div>
-      <div role="list" style={{ display: "flex", flexDirection: "column", alignItems: "stretch" }}>
-        {section.entries.map((entry) => item(entry))}
-      </div>
-    </div>
-  );
+    );
+  };
 
   const editButton = (day: LoggedDay) => (
     <button
@@ -580,10 +589,10 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     </button>
   );
 
-  /** An open day: its other macros and its hours, each meal's foods, and the way to change it. */
+  /** An open day: its other macros and its hours, its four meals with their foods, and the way to change it. All four, always, as on the Meals card, so a meal left out reads as not logged. */
   const dayDetail = (day: LoggedDay) => {
     const summary = day.summary;
-    const sections = NutritionDay.sections(summary).filter((s) => !MealSection.isEmpty(s));
+    const sections = NutritionDay.sections(summary);
     // Protein is on the line above.
     const line = [`${grams(summary.carbs)} carbs · ${grams(summary.fat)} fat`, timeSpan(summary.entries)]
       .filter((s): s is string => s !== undefined)
