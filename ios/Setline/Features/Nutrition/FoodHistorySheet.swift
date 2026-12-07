@@ -9,7 +9,9 @@ import SetlineCore
 /// every logged day, newest first, folded to one line: what it came to and
 /// how it landed. A day opens to its foods, each at the time it was logged;
 /// a day in the calendar opens it and scrolls to it. "Edit this day" shows
-/// it on the Nutrition screen, where it can be added to and changed.
+/// it on the Nutrition screen, where it can be added to and changed. The
+/// first visit opens with how to read it, in the account's own numbers; the
+/// legend brings that back.
 struct FoodHistorySheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -23,9 +25,8 @@ struct FoodHistorySheet: View {
     @State private var month = FoodHistorySheet.firstOfMonth(Date())
     /// The days opened to their foods, by date key.
     @State private var open: Set<String> = []
-
-    /// "21:40" in the time column; it grows with the text.
-    @ScaledMetric(relativeTo: .body) private var timeWidth: CGFloat = 42
+    /// Whether "How to read your history" has been put away.
+    @AppStorage("setline.history.introSeen") private var introSeen = false
 
     /// A day of the month with food on it.
     private struct LoggedDay: Identifiable {
@@ -46,9 +47,12 @@ struct FoodHistorySheet: View {
         return ScrollViewReader { proxy in
             SLSheet(title: "History", subtitle: subtitle(loggedKeys), onClose: onClose) {
                 VStack(alignment: .leading, spacing: SL.Space.s5) {
+                    if !introSeen, !loggedKeys.isEmpty {
+                        intro.id("intro")
+                    }
                     monthCard(days, first: loggedKeys.first, proxy: proxy)
                     if days.isEmpty {
-                        emptyMonth
+                        emptyMonth(firstEver: loggedKeys.isEmpty)
                     } else {
                         dayList(days)
                     }
@@ -122,7 +126,7 @@ struct FoodHistorySheet: View {
                 weekdayRow
                 monthGrid(byKey, proxy: proxy)
             }
-            if hasGoal { legend }
+            if hasGoal, introSeen { legend(proxy) }
             SLHairline()
             monthSummary(days)
         }
@@ -232,9 +236,9 @@ struct FoodHistorySheet: View {
     @ViewBuilder
     private func mark(_ day: LoggedDay?) -> some View {
         if let day, day.fit == .partial {
-            Circle().strokeBorder(SL.Ink.secondary, lineWidth: 1.2).frame(width: 6, height: 6)
+            mark(ink: SL.Ink.secondary, ring: true)
         } else if let day, let ink = markInk(day) {
-            Circle().fill(ink).frame(width: 6, height: 6)
+            mark(ink: ink, ring: false)
         } else {
             Color.clear.frame(width: 6, height: 6)
         }
@@ -287,8 +291,9 @@ struct FoodHistorySheet: View {
         .accessibilityLabel(spoken)
     }
 
-    /// Only the marks there are: a day a little off has none.
-    private var legend: some View {
+    /// Only the marks there are: a day a little off has none. A tap brings
+    /// back how to read them.
+    private func legend(_ proxy: ScrollViewProxy) -> some View {
         let items: [(String, Color, Bool)] = [
             ("On target", SL.Signal.action, false),
             ("Well off", SL.Signal.attention, false),
@@ -296,27 +301,146 @@ struct FoodHistorySheet: View {
         ]
         let row = ForEach(items.indices, id: \.self) { index in
             HStack(spacing: 5) {
-                if items[index].2 {
-                    Circle().strokeBorder(items[index].1, lineWidth: 1.2).frame(width: 6, height: 6)
-                } else {
-                    Circle().fill(items[index].1).frame(width: 6, height: 6)
-                }
+                mark(ink: items[index].1, ring: items[index].2)
                 Text(items[index].0)
                     .font(.sl(SL.TypeSize.micro, SL.Weight.medium))
                     .foregroundStyle(SL.Ink.secondary)
                     .fixedSize()
             }
         }
-        return ViewThatFits(in: .horizontal) {
-            HStack(spacing: SL.Space.s4) { row }
-            VStack(alignment: .leading, spacing: SL.Space.s1) { row }
+        let info = Image(systemName: "info.circle")
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(SL.Ink.tertiary)
+        return Button {
+            withAnimation(.easeOut(duration: SL.Motion.duration(SL.Motion.base, reduceMotion: reduceMotion))) {
+                introSeen = false
+                proxy.scrollTo("intro", anchor: .top)
+            }
+        } label: {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: SL.Space.s4) { row; Spacer(minLength: 0); info }
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: SL.Space.s1) { row }
+                    Spacer(minLength: 0)
+                    info
+                }
+            }
+            .frame(minHeight: SL.Space.hitMin)
+            .contentShape(Rectangle())
         }
-        .accessibilityHidden(true)
+        .buttonStyle(.plain)
+        .accessibilityLabel("What the marks mean")
+        .accessibilityHint("Shows how to read your history")
     }
 
-    private var emptyMonth: some View {
+    private func mark(ink: Color, ring: Bool) -> some View {
+        Group {
+            if ring {
+                Circle().strokeBorder(ink, lineWidth: 1.2)
+            } else {
+                Circle().fill(ink)
+            }
+        }
+        .frame(width: 6, height: 6)
+    }
+
+    /// How to read the page, the first time: each mark in the account's own
+    /// numbers, and where the foods are.
+    private var intro: some View {
+        let target = Double(app.targets?.calories ?? 0)
+        let band = app.display.kcal(Decimal(NutritionHistory.calorieBand))
+        let far = app.display.kcal(Decimal(max(NutritionHistory.calorieBand, target * NutritionHistory.meaningfulShare).rounded()))
+        let half = app.display.kcal(Decimal((target * NutritionHistory.completeShare).rounded()))
+        let rows: [IntroRow] = hasGoal
+            ? [
+                IntroRow(ink: SL.Signal.action, ring: false, title: "On target", detail: "within \(band) of your \(app.display.kcal(Decimal(target)))"),
+                IntroRow(ink: nil, ring: false, title: "No dot", detail: "a little over or under"),
+                IntroRow(ink: SL.Signal.attention, ring: false, title: "Well off", detail: "more than \(far) over or under"),
+                IntroRow(ink: SL.Ink.secondary, ring: true, title: "Partly logged", detail: "under \(half), so it's left out of your average"),
+            ]
+            : []
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
+            Text("How to read your history")
+                .slBody(SL.Weight.semibold)
+                .foregroundStyle(SL.Ink.primary)
+                .accessibilityAddTraits(.isHeader)
+            Text(hasGoal
+                 ? "Every day you log is in the calendar and the list. Each one shows how it landed against your target:"
+                 : "Every day you log is in the calendar and the list. Set a calorie target in Plan, and each day shows how it landed.")
+                .slMeta()
+                .foregroundStyle(SL.Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !rows.isEmpty {
+                VStack(alignment: .leading, spacing: SL.Space.s2) {
+                    ForEach(rows, id: \.title) { introLine($0) }
+                }
+            }
+            Text("Tap a day to see what you ate and when.")
+                .slMeta()
+                .foregroundStyle(SL.Ink.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                withAnimation(.easeOut(duration: SL.Motion.duration(SL.Motion.base, reduceMotion: reduceMotion))) {
+                    introSeen = true
+                }
+            } label: {
+                Text("Got it")
+                    .slBody(SL.Weight.semibold)
+                    .foregroundStyle(SL.Ink.primary)
+                    .padding(.horizontal, SL.Space.s4)
+                    .frame(minHeight: SL.Space.hitMin)
+                    .background(Capsule().fill(SL.Surface.raised2))
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(SLPressStyle(scale: 0.96))
+        }
+        .padding(SL.Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .historyWell()
+        .transition(.opacity)
+    }
+
+    private struct IntroRow {
+        let ink: Color?
+        let ring: Bool
+        let title: String
+        let detail: String
+    }
+
+    /// "● On target · within 100 kcal of your 2,400 kcal"
+    private func introLine(_ row: IntroRow) -> some View {
+        let words = Text(row.title).font(.sl(SL.TypeSize.meta, SL.Weight.semibold)).foregroundColor(SL.Ink.primary)
+            + Text(" · \(row.detail)").font(.sl(SL.TypeSize.meta, SL.Weight.regular)).foregroundColor(SL.Ink.secondary)
+        return HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+            swatch(row)
+                .frame(width: 12)
+                // Centred on the words' lower case, not sat on their line.
+                .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
+            words
+                .slNumerals()
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder
+    private func swatch(_ row: IntroRow) -> some View {
+        if let ink = row.ink {
+            mark(ink: ink, ring: row.ring)
+        } else {
+            // A filled day with no dot, as the calendar draws it.
+            RoundedRectangle(cornerRadius: 2, style: .continuous)
+                .fill(SL.Surface.raised2)
+                .frame(width: 10, height: 10)
+        }
+    }
+
+    private func emptyMonth(firstEver: Bool) -> some View {
         let current = month == Self.firstOfMonth(Date())
-        return Text(current ? "Nothing logged this month yet." : "Nothing was logged in \(month.formatted(.dateTime.month(.wide))).")
+        let text = firstEver
+            ? "Your history fills in as you log food: every day, what you ate and when, and how it landed against your target."
+            : current ? "Nothing logged this month yet." : "Nothing was logged in \(month.formatted(.dateTime.month(.wide)))."
+        return Text(text)
             .slBody()
             .foregroundStyle(SL.Ink.secondary)
             .fixedSize(horizontal: false, vertical: true)
@@ -412,7 +536,6 @@ struct FoodHistorySheet: View {
     private func dayDetail(_ day: LoggedDay) -> some View {
         let summary = day.summary
         let sections = summary.sections.filter { !$0.isEmpty }
-        let timed = summary.entries.contains { time($0) != nil }
         let line = [
             // Protein is on the line above.
             "\(grams(summary.carbs)) carbs · \(grams(summary.fat)) fat",
@@ -427,7 +550,9 @@ struct FoodHistorySheet: View {
                 .padding(.horizontal, SL.Space.s4)
                 .padding(.bottom, SL.Space.s1)
             ForEach(sections) { section in
-                mealBlock(section, timed: timed)
+                SLHairline()
+                    .padding(.horizontal, SL.Space.s4)
+                mealBlock(section)
             }
             SLHairline()
                 .padding(.horizontal, SL.Space.s4)
@@ -468,71 +593,80 @@ struct FoodHistorySheet: View {
         .foregroundStyle(chip.ink)
     }
 
-    private func mealBlock(_ section: MealSection, timed: Bool) -> some View {
+    /// A meal as the Meals card draws it: its icon, name and what it came
+    /// to, then its foods under the name.
+    private func mealBlock(_ section: MealSection) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
-                Text(section.title.uppercased())
-                    .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
-                    .tracking(SL.TypeSize.micro * 0.06)
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: Self.mealSymbol(section.meal))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(SL.Ink.secondary)
+                    .frame(width: Self.mealIconWidth)
+                    .accessibilityHidden(true)
+                Text(section.title)
+                    .slBody(SL.Weight.semibold)
+                    .foregroundStyle(SL.Ink.primary)
+                    .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: SL.Space.s2)
                 Text(app.display.kcal(Decimal(section.calories.rounded())))
-                    .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                    .slBody(SL.Weight.semibold)
                     .slNumerals()
-                    .foregroundStyle(SL.Ink.tertiary)
+                    .foregroundStyle(SL.Ink.primary)
+                    .fixedSize()
             }
-            .padding(.top, SL.Space.s2)
-            .padding(.bottom, 2)
+            .padding(.top, SL.Space.s3)
+            .padding(.bottom, SL.Space.s1)
             .accessibilityElement(children: .combine)
-            // A time is written once for foods logged together, as a chat
-            // writes it once for messages sent together.
-            ForEach(Array(section.entries.enumerated()), id: \.element.id) { index, entry in
-                let repeats = index > 0 && time(section.entries[index - 1]) == time(entry)
-                item(entry, timed: timed, showsTime: !repeats)
+            .accessibilityAddTraits(.isHeader)
+            ForEach(section.entries) { entry in
+                item(entry)
             }
         }
         .padding(.horizontal, SL.Space.s4)
-        .padding(.bottom, SL.Space.s1)
+        .padding(.bottom, SL.Space.s2)
     }
 
-    /// One food: when, what and how much, and what it came to.
-    private func item(_ entry: NutritionEntry, timed: Bool, showsTime: Bool) -> some View {
+    private static let mealIconWidth: CGFloat = 22
+
+    private static func mealSymbol(_ meal: Meal) -> String {
+        switch meal {
+        case .ontbijt: return "sunrise.fill"
+        case .lunch: return "sun.max.fill"
+        case .avondeten: return "moon.fill"
+        default: return "carrot.fill"
+        }
+    }
+
+    /// One food, under its meal's name: what and how much, when, and what
+    /// it came to.
+    private func item(_ entry: NutritionEntry) -> some View {
         let at = time(entry)
-        let large = typeSize.isAccessibilitySize
-        return SLAdaptiveRow(spacing: SL.Space.s3) {
-            if timed {
-                Text(showsTime ? at ?? "–" : "")
-                    .slMeta(SL.Weight.semibold)
-                    .slNumerals()
-                    .foregroundStyle(at == nil ? SL.Ink.tertiary : SL.Ink.secondary)
-                    .lineLimit(1)
-                    .frame(width: large ? nil : timeWidth, alignment: .leading)
-            }
-        } main: {
+        let detail = [entry.portion, at.map { "at \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        return HStack(alignment: .firstTextBaseline, spacing: SL.Space.s3) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(entry.name)
                     .slBody()
                     .foregroundStyle(SL.Ink.primary)
-                    .lineLimit(large ? 4 : 2)
                     .fixedSize(horizontal: false, vertical: true)
-                if let portion = entry.portion {
-                    Text(portion.slUnbroken)
+                if !detail.isEmpty {
+                    Text(detail.slUnbroken)
                         .slMeta()
                         .slNumerals()
                         .foregroundStyle(SL.Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        } trailing: {
+            .frame(maxWidth: .infinity, alignment: .leading)
             Text(app.display.whole(Decimal(entry.calories.rounded())))
-                .slBody(SL.Weight.semibold)
+                .slMeta()
                 .slNumerals()
-                .foregroundStyle(SL.Ink.primary)
+                .foregroundStyle(SL.Ink.secondary)
                 .fixedSize()
         }
+        .padding(.leading, Self.mealIconWidth + SL.Space.s3)
         .padding(.vertical, 5)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel([at.map { "At \($0)" }, entry.name, entry.portion, app.display.kcal(Decimal(entry.calories.rounded()))]
+        .accessibilityLabel([entry.name, entry.portion, at.map { "at \($0)" }, app.display.kcal(Decimal(entry.calories.rounded()))]
             .compactMap { $0 }
             .joined(separator: ", "))
     }
