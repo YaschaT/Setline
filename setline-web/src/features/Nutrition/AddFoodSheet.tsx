@@ -39,6 +39,9 @@ import { SavedMeal } from "../../core/Nutrition/SavedMeal";
 
 type Scanner = "barcode" | "photo";
 
+/** How many foods Recently logged lists: about a day and a half of eating. */
+const RECENT_SHOWN = 8;
+
 /** `AddFoodSheet.Source` — which list shows under the ways to add while nothing is searched. */
 export type AddFoodSheet_Source = "Recent" | "Past days" | "My meals" | "Recipes";
 export const AddFoodSheet_Source = {
@@ -388,11 +391,12 @@ export function AddFoodSheet({
   };
 
   /** A row the account has eaten before, offered again exactly as it was written. */
-  const memoryRow = (entry: NutritionEntry) =>
+  /** `eaten` says when it was, on a Recently logged row: "lunch today". */
+  const memoryRow = (entry: NutritionEntry, eaten?: string) =>
     row({
       key: entry.id,
       title: entry.name,
-      detail: [NutritionEntry.portion(entry), kcal(entry.calories)].filter((s): s is string => s !== undefined).join(" · "),
+      detail: [NutritionEntry.portion(entry), kcal(entry.calories), eaten].filter((s): s is string => s !== undefined).join(" · "),
       favorite: entry,
       // The day this sheet logs to, at the moment it is tapped.
       add: () => onLog(FoodMemory.repeated(entry, { on: date, meal: chosen })),
@@ -565,32 +569,23 @@ export function AddFoodSheet({
     </>
   );
 
-  /** 42c: what is logged at this meal most often, then what was logged last. */
+  /**
+   * What was logged last — today's own food included, newest first, each
+   * row saying which meal and day — then what is logged at this meal most
+   * often, then the favorites. All of it from this account's own entries;
+   * an empty history simply shows nothing, and never a made-up example.
+   */
   const memory = (() => {
     const today = Schedule.dateKey(date);
     const entries = app.nutritionEntries;
-    const often = FoodMemory.often({ at: chosen, in: entries, excluding: today });
-    const recent = FoodMemory.recent({ in: entries, excluding: today }).filter(
-      (entry) => !often.some((o) => o.name.toLowerCase() === entry.name.toLowerCase()),
+    const recent = FoodMemory.recent({ in: entries, limit: RECENT_SHOWN });
+    const often = FoodMemory.often({ at: chosen, in: entries, excluding: today }).filter(
+      (entry) => !recent.some((r) => r.name.toLowerCase() === entry.name.toLowerCase()),
     );
     const favorites = app.foodFavorites;
+    const now = new Date();
     return (
       <>
-        {favorites.length > 0 &&
-          group(
-            "FAVORITES",
-            18,
-            favorites.map((favorite) =>
-              row({
-                key: FavoriteFood.id(favorite),
-                title: favorite.name,
-                detail: [FavoriteFood.portion(favorite), kcal(favorite.calories)].filter((s): s is string => s !== undefined).join(" · "),
-                star: true,
-                favorite: FavoriteFood.entry(favorite, { id: "fav", on: date, meal: chosen }),
-                add: () => onLog(FavoriteFood.entry(favorite, { id: newID(), on: date, meal: chosen })),
-              }),
-            ),
-          )}
         {often.length === 0 && recent.length === 0 && favorites.length === 0 ? (
           <>
             <Text {...slBody()} color={SL.Ink.secondary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.body }), paddingTop: 22 }}>
@@ -600,8 +595,29 @@ export function AddFoodSheet({
           </>
         ) : (
           <>
-            {often.length > 0 && group(`OFTEN AT ${Meal.label(chosen).toUpperCase()}`, favorites.length === 0 ? 22 : 18, often.map(memoryRow))}
-            {recent.length > 0 && group("RECENT", often.length === 0 && favorites.length === 0 ? 22 : 18, recent.map(memoryRow))}
+            {recent.length > 0 &&
+              group(
+                "RECENTLY LOGGED",
+                22,
+                recent.map((entry) => memoryRow(entry, FoodMemory.eaten(entry, { now }))),
+              )}
+            {often.length > 0 &&
+              group(`OFTEN AT ${Meal.label(chosen).toUpperCase()}`, recent.length === 0 ? 22 : 18, often.map((entry) => memoryRow(entry)))}
+            {favorites.length > 0 &&
+              group(
+                "FAVORITES",
+                recent.length === 0 && often.length === 0 ? 22 : 18,
+                favorites.map((favorite) =>
+                  row({
+                    key: FavoriteFood.id(favorite),
+                    title: favorite.name,
+                    detail: [FavoriteFood.portion(favorite), kcal(favorite.calories)].filter((s): s is string => s !== undefined).join(" · "),
+                    star: true,
+                    favorite: FavoriteFood.entry(favorite, { id: "fav", on: date, meal: chosen }),
+                    add: () => onLog(FavoriteFood.entry(favorite, { id: newID(), on: date, meal: chosen })),
+                  }),
+                ),
+              )}
             <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...footnoteStyle, paddingTop: SL.Space.s3 }}>
               {footnote}
             </Text>

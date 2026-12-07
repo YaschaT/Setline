@@ -453,33 +453,21 @@ struct AddFoodSheet: View {
 
     // MARK: - What this account eats
 
-    /// 42c: what is logged at this meal most often, then what was logged last.
-    /// Both come from this account's own entries; an empty history simply shows
-    /// nothing, and never a made-up example.
+    /// What was logged last — today's own food included, newest first, each
+    /// row saying which meal and day — then what is logged at this meal
+    /// most often, then the favorites. All of it from this account's own
+    /// entries; an empty history simply shows nothing, and never a made-up
+    /// example.
     @ViewBuilder
     private var memory: some View {
         let today = Schedule.dateKey(date)
         let entries = app.nutritionEntries
+        let recent = FoodMemory.recent(in: entries, limit: Self.recentShown)
         let often = FoodMemory.often(at: chosen, in: entries, excluding: today)
-        let recent = FoodMemory.recent(in: entries, excluding: today)
-            .filter { entry in !often.contains { $0.name.lowercased() == entry.name.lowercased() } }
-
+            .filter { entry in !recent.contains { $0.name.lowercased() == entry.name.lowercased() } }
         let favorites = app.foodFavorites
-        if !favorites.isEmpty {
-            group("FAVORITES", top: 18) {
-                ForEach(favorites) { favorite in
-                    row(
-                        title: favorite.name,
-                        detail: [favorite.portion, app.display.kcal(Decimal(favorite.calories))]
-                            .compactMap { $0 }.joined(separator: " · "),
-                        star: true,
-                        favorite: favorite.entry(id: "fav", on: date, meal: chosen)
-                    ) {
-                        onLog(favorite.entry(id: Self.newID(), on: date, meal: chosen))
-                    }
-                }
-            }
-        }
+        let now = Date()
+
         if often.isEmpty && recent.isEmpty && favorites.isEmpty {
             Text("Nothing logged yet. Search, ask Tally or scan a barcode above — what you log shows up here.")
                 .slBody()
@@ -489,17 +477,32 @@ struct AddFoodSheet: View {
                 .padding(.top, 22)
             ownValuesInvitation.padding(.top, SL.Space.s4)
         } else {
+            if !recent.isEmpty {
+                group("RECENTLY LOGGED", top: 22) {
+                    ForEach(recent) { entry in
+                        memoryRow(entry, eaten: FoodMemory.eaten(entry, now: now))
+                    }
+                }
+            }
             if !often.isEmpty {
-                group("OFTEN AT \(chosen.label.uppercased())", top: favorites.isEmpty ? 22 : 18) {
+                group("OFTEN AT \(chosen.label.uppercased())", top: recent.isEmpty ? 22 : 18) {
                     ForEach(often) { entry in
                         memoryRow(entry)
                     }
                 }
             }
-            if !recent.isEmpty {
-                group("RECENT", top: often.isEmpty && favorites.isEmpty ? 22 : 18) {
-                    ForEach(recent) { entry in
-                        memoryRow(entry)
+            if !favorites.isEmpty {
+                group("FAVORITES", top: recent.isEmpty && often.isEmpty ? 22 : 18) {
+                    ForEach(favorites) { favorite in
+                        row(
+                            title: favorite.name,
+                            detail: [favorite.portion, app.display.kcal(Decimal(favorite.calories))]
+                                .compactMap { $0 }.joined(separator: " · "),
+                            star: true,
+                            favorite: favorite.entry(id: "fav", on: date, meal: chosen)
+                        ) {
+                            onLog(favorite.entry(id: Self.newID(), on: date, meal: chosen))
+                        }
                     }
                 }
             }
@@ -512,6 +515,9 @@ struct AddFoodSheet: View {
             ownValuesInvitation.padding(.top, SL.Space.s4)
         }
     }
+
+    /// How many foods Recently logged lists: about a day and a half of eating.
+    private static let recentShown = 8
 
     // MARK: - Past days
 
@@ -815,10 +821,11 @@ struct AddFoodSheet: View {
 
     /// A row the account has eaten before, offered again exactly as it was
     /// written: the same name, the same amount, the same numbers.
-    private func memoryRow(_ entry: NutritionEntry) -> some View {
+    /// `eaten` says when it was, on a Recently logged row: "lunch today".
+    private func memoryRow(_ entry: NutritionEntry, eaten: String? = nil) -> some View {
         row(
             title: entry.name,
-            detail: [entry.portion, app.display.kcal(Decimal(entry.calories))]
+            detail: [entry.portion, app.display.kcal(Decimal(entry.calories)), eaten]
                 .compactMap { $0 }
                 .joined(separator: " · "),
             favorite: entry

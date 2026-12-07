@@ -49,10 +49,13 @@ struct NutritionHomeView: View {
         case targets
         case plan
         case history
+        /// A meal idea, at the servings and for the meal it was offered for.
+        case recipe(Recipe, servings: Double, meal: Meal)
 
         var id: String {
             switch self {
             case .add(let meal): return "add-\(meal.rawValue)"
+            case .recipe(let recipe, _, _): return "recipe-\(recipe.id)"
             case .edit(let entry): return "edit-\(entry.id)"
             case .targets: return "targets"
             case .plan: return "plan"
@@ -240,6 +243,7 @@ struct NutritionHomeView: View {
                     // type grows with every block (`iphone-debug-stack-overflow`).
                     AnyView(mealNudge)
                     AnyView(mealsSection)
+                    AnyView(mealIdeasSection)
                     AnyView(ideasSection)
                     AnyView(weekSection)
                     planCard
@@ -314,6 +318,19 @@ struct NutritionHomeView: View {
                 NutritionPlanSheet(onClose: {
                     sheet = nil
                     planRevision += 1
+                })
+                .presentationDragIndicator(.visible)
+            case .recipe(let recipe, let servings, let meal):
+                RecipeSheet(recipe: recipe, display: app.display, meal: meal, servings: servings,
+                            caloriesLeft: shown.hasTarget ? shown.remaining : nil, onLog: { meal, servings in
+                    sheet = nil
+                    let moment = Date()
+                    now = moment
+                    add(recipe.entry(id: Self.newID(moment), date: moment, meal: meal, servings: servings))
+                }, onSave: {
+                    app.saveMeal(SavedMeal(recipe: recipe))
+                }, onClose: {
+                    sheet = nil
                 })
                 .presentationDragIndicator(.visible)
             case .history:
@@ -741,6 +758,137 @@ struct NutritionHomeView: View {
     }
 
     private static func newID(_ moment: Date) -> String { "food-\(Int(moment.timeIntervalSince1970 * 1000))" }
+
+    // MARK: - Meal ideas
+
+    /// What the next meal could be: the app's recipes at the servings that
+    /// fit what is left of today, picked for the goal in Plan. Today only,
+    /// with a calorie target and enough left to plan a meal around; it
+    /// follows every item logged, so it is always about what is left now.
+    @ViewBuilder
+    private var mealIdeasSection: some View {
+        let _ = planRevision
+        if isToday, let card = MealIdeas.suggest(meal: heroMeal, day: shown, goal: GoalPreference.goal, now: now) {
+            VStack(alignment: .leading, spacing: SL.Space.s2) {
+                HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("\(card.meal == .snack ? "Snack" : card.meal.label) ideas")
+                            .slLead()
+                            .foregroundStyle(SL.Ink.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Text(ideasLeftLine(card))
+                            .slMeta()
+                            .slNumerals()
+                            .foregroundStyle(SL.Ink.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Spacer(minLength: SL.Space.s2)
+                    // The goal the ideas are picked for, and the way to change it.
+                    Button { sheet = .plan } label: {
+                        Text(card.goal?.title ?? "Set a goal")
+                            .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
+                            .foregroundStyle(SL.Ink.primary)
+                            .padding(.horizontal, SL.Space.s3)
+                            .frame(minHeight: 30)
+                            .background(Capsule().fill(SL.Surface.raised2))
+                            .frame(minHeight: SL.Space.hitMin)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .accessibilityLabel(card.goal.map { "Goal: \($0.title)" } ?? "Set a goal")
+                    .accessibilityHint("Opens your plan")
+                }
+                .padding(.horizontal, SL.Space.s1)
+
+                VStack(spacing: 0) {
+                    ForEach(Array(card.ideas.enumerated()), id: \.element.id) { index, idea in
+                        mealIdeaRow(idea, meal: card.meal)
+                            .overlay(alignment: .top) { if index > 0 { SLHairline() } }
+                    }
+                }
+                .padding(.horizontal, SL.Space.s4)
+                .slListCard(radius: SL.Radius.xl)
+
+                Text(ideasWhy(card))
+                    .slMeta()
+                    .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.meta)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .padding(.horizontal, SL.Space.s1)
+            }
+        }
+    }
+
+    /// "900 kcal and 62 g protein left" — or, with meals still to come,
+    /// the part of it this meal is aimed at.
+    private func ideasLeftLine(_ card: MealIdeas.Suggestion) -> String {
+        let protein = card.proteinLeft.flatMap { $0 >= 5 ? " and \(app.display.whole(Decimal($0))) g protein" : nil } ?? ""
+        let left = "\(app.display.kcal(Decimal(card.caloriesLeft)))\(protein) left"
+        guard !card.later.isEmpty else { return left }
+        return "About \(app.display.kcal(Decimal(card.budget))) of your \(left)"
+    }
+
+    /// Why these: the goal's lean, and what the servings are set to.
+    private func ideasWhy(_ card: MealIdeas.Suggestion) -> String {
+        let lean: String
+        switch card.goal {
+        case .cut: lean = "Cut: high in protein, and never over what's left."
+        case .recomp: lean = "Recomp: protein first, landing on your target."
+        case .leanBulk: lean = "Lean bulk: plenty of protein and carbs to fill what's left."
+        case .bulk: lean = "Bulk: filling, to reach your target."
+        case .maintain: lean = "Maintain: balanced, landing on your target."
+        case nil: lean = "Balanced picks. Set a goal in Plan for ideas made for it."
+        }
+        let room = card.later.isEmpty
+            ? ""
+            : " Room is kept for \(card.later.map(\.spoken).joined(separator: " and "))."
+        return "\(lean)\(room) Servings are set to fit; tap one for the recipe."
+    }
+
+    /// One idea: the photo, the name, the servings with what they give,
+    /// and what is left after it.
+    private func mealIdeaRow(_ idea: MealIdeas.Idea, meal: Meal) -> some View {
+        let servings = idea.servings == 1 ? "1 serving" : "\(Recipe.servingsLabel(idea.servings)) servings"
+        let leaves: String = abs(idea.leaves) < 50
+            ? "Right on what's left"
+            : idea.leaves > 0
+                ? "Leaves \(app.display.kcal(Decimal(idea.leaves)))"
+                : "\(app.display.kcal(Decimal(-idea.leaves))) over"
+        let numbers = "\(servings) · \(app.display.kcal(Decimal(idea.macros.calories))) · \(app.display.whole(Decimal(idea.macros.protein))) g protein"
+        return Button {
+            sheet = .recipe(idea.recipe, servings: idea.servings, meal: meal)
+        } label: {
+            HStack(spacing: SL.Space.s3) {
+                RecipePhoto(name: idea.recipe.imageName, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(idea.recipe.name)
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(numbers)
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(leaves)
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.tertiary)
+                }
+                Spacer(minLength: SL.Space.s2)
+                SLGlyph(name: .chevronRight, size: 12)
+                    .foregroundStyle(SL.Ink.tertiary)
+            }
+            .padding(.vertical, SL.Space.s3)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLPressStyle(scale: 0.98))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(idea.recipe.name), \(numbers), \(leaves)")
+        .accessibilityHint("Opens the recipe, set to \(servings), to log it to \(meal.spoken)")
+        .accessibilityAddTraits(.isButton)
+    }
 
     /// The head says where a tap goes before it is made; the cards are two
     /// to a row, whole names, portion and kcal with their units.

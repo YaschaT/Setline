@@ -1,6 +1,17 @@
 {
   "notes": [
     {
+      "id": "2026-12-07",
+      "date": "2026-12-07",
+      "title": "Meal ideas for what's left",
+      "items": [
+        "Nutrition now shows meal ideas for what you have left today, like “Dinner ideas · 900 kcal and 62 g protein left”. They change with every food you log.",
+        "The ideas follow your goal in Plan: a cut gets high-protein meals that stay under, a lean bulk gets protein and carbs to fill what's left. Tap the goal to change it.",
+        "Earlier in the day, an idea uses only part of what's left, so there's room for your next meals. The servings are set to fit; tap one to see the recipe and log it.",
+        "Log food › Recent now starts with what you logged most recently, today included, with the meal and day next to each. Often eaten and favorites follow."
+      ]
+    },
+    {
       "id": "2026-12-04-2",
       "date": "2026-12-04",
       "title": "Add exercises afterwards",

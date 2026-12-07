@@ -220,6 +220,25 @@ test("testAFoodAppearsOnceInRecentHoweverOftenItWasLogged", () => {
   assertEqual(FoodMemory.recent({ in: entries }).map((e) => e.name), ["Kaas", "Whey"]);
 });
 
+test("testRecentIsOrderedByWhenItWasLoggedAndKeepsTodaysOwnFood", () => {
+  const entries = [
+    entry("Kipfilet", { date: "2026-09-10", meal: "Lunch", loggedAt: LegacyAdapter.isoDate("2026-09-10T10:40:00.000Z") }),
+    // Added to yesterday's dinner, but only just now.
+    entry("Lasagne", { date: "2026-09-09", meal: "Avondeten", loggedAt: LegacyAdapter.isoDate("2026-09-10T11:05:00.000Z") }),
+    entry("Havermout", { date: "2026-09-10", meal: "Ontbijt" }),
+    entry("Appel", { date: "2026-09-08", meal: "Snack" }),
+  ];
+  assertEqual(FoodMemory.recent({ in: entries, limit: 4 }).map((e) => e.name), ["Lasagne", "Kipfilet", "Havermout", "Appel"]);
+});
+
+test("testARecentRowSaysWhichMealAndDayItWasEatenAt", () => {
+  const now = LegacyAdapter.isoDate("2026-09-10T15:00:00.000Z")!;
+  assertEqual(FoodMemory.eaten(entry("A", { date: "2026-09-10", meal: "Lunch" }), { now }), "lunch today");
+  assertEqual(FoodMemory.eaten(entry("A", { date: "2026-09-09", meal: "Avondeten" }), { now }), "dinner yesterday");
+  assertEqual(FoodMemory.eaten(entry("A", { date: "2026-09-07", meal: "Ontbijt" }), { now }), "breakfast Mon");
+  assertEqual(FoodMemory.eaten(entry("A", { date: "2026-08-24", meal: "Snack" }), { now }), "snack 24 Aug");
+});
+
 test("testAnAccountThatHasLoggedNothingIsOfferedNothing", () => {
   // 42b's rule: no fabricated foods, no suggestions, no estimates.
   assertTrue(FoodMemory.often({ at: Meal.ontbijt, in: [] }).length === 0);

@@ -28,9 +28,11 @@ import { Schedule } from "../../core/Engine/Schedule";
 import { FoodIdea, FoodIdeas } from "../../core/Nutrition/FoodIdeas";
 import { FavoriteFood } from "../../core/Nutrition/FoodLookup";
 import { FoodMemory } from "../../core/Nutrition/FoodMemory";
+import { MealIdeas, type MealIdeas_Idea, type MealIdeas_Suggestion } from "../../core/Nutrition/MealIdeas";
+import { Recipe } from "../../core/Nutrition/Recipes";
 import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { NutritionHistory, NutritionHistory_Day, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
-import { GoalCheck, MealWindow } from "../../core/Progress/WeightGoal";
+import { GoalCheck, MealWindow, WeightGoal } from "../../core/Progress/WeightGoal";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
 import { addDays, daysBetween, formatEnUS } from "../../core/Support/calendar";
 import { deepEqual, rounded, uuid } from "../../core/Support/swift";
@@ -40,6 +42,8 @@ import { AddFoodSheet } from "./AddFoodSheet";
 import { FoodEntrySheet } from "./FoodEntrySheet";
 import { FoodHistorySheet } from "./FoodHistorySheet";
 import { BodyProfilePreference, NutritionPlan, NutritionPlanCard, NutritionPlanSheet } from "./PlanViews";
+import { savedMealFromRecipe } from "./MealBuilder";
+import { RecipePhoto, RecipeSheet } from "./RecipeViews";
 
 /** `NutritionHomeView.Sheet` — one sheet at a time. */
 export type NutritionHomeView_Sheet =
@@ -47,7 +51,9 @@ export type NutritionHomeView_Sheet =
   | { kind: "edit"; value: NutritionEntry }
   | { kind: "targets" }
   | { kind: "plan" }
-  | { kind: "history" };
+  | { kind: "history" }
+  /** A meal idea, at the servings and for the meal it was offered for. */
+  | { kind: "recipe"; value: Recipe; servings: number; meal: Meal };
 
 const sheetID = (s: NutritionHomeView_Sheet | undefined): string | undefined => {
   if (!s) return undefined;
@@ -62,6 +68,8 @@ const sheetID = (s: NutritionHomeView_Sheet | undefined): string | undefined => 
       return "plan";
     case "history":
       return "history";
+    case "recipe":
+      return `recipe-${s.value.id}`;
   }
 };
 
@@ -812,6 +820,119 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   };
 
   /** The head says where a tap goes before it is made; the cards are two to a row, whole names, portion and kcal with their units. */
+  // MARK: - Meal ideas
+
+  /**
+   * What the next meal could be: the app's recipes at the servings that fit
+   * what is left of today, picked for the goal in Plan. Today only, with a
+   * calorie target and enough left to plan a meal around; it follows every
+   * item logged, so it is always about what is left now.
+   */
+  const mealIdeas = isToday ? MealIdeas.suggest({ meal: heroMeal, day: shown, goal: GoalPreference.goal, now }) : undefined;
+
+  /** "900 kcal and 62 g protein left" — or, with meals still to come, the part of it this meal is aimed at. */
+  const ideasLeftLine = (card: MealIdeas_Suggestion): string => {
+    const protein = card.proteinLeft !== undefined && card.proteinLeft >= 5 ? ` and ${whole(card.proteinLeft)} g protein` : "";
+    const left = `${kcal(card.caloriesLeft)}${protein} left`;
+    if (card.later.length === 0) return left;
+    return `About ${kcal(card.budget)} of your ${left}`;
+  };
+
+  /** Why these: the goal's lean, and what the servings are set to. */
+  const ideasWhy = (card: MealIdeas_Suggestion): string => {
+    const lean = (() => {
+      switch (card.goal) {
+        case "cut": return "Cut: high in protein, and never over what's left.";
+        case "recomp": return "Recomp: protein first, landing on your target.";
+        case "leanBulk": return "Lean bulk: plenty of protein and carbs to fill what's left.";
+        case "bulk": return "Bulk: filling, to reach your target.";
+        case "maintain": return "Maintain: balanced, landing on your target.";
+        default: return "Balanced picks. Set a goal in Plan for ideas made for it.";
+      }
+    })();
+    const room = card.later.length === 0 ? "" : ` Room is kept for ${card.later.map(Meal.spoken).join(" and ")}.`;
+    return `${lean}${room} Servings are set to fit; tap one for the recipe.`;
+  };
+
+  /** One idea: the photo, the name, the servings with what they give, and what is left after it. */
+  const mealIdeaRow = (idea: MealIdeas_Idea, meal: Meal, index: number) => {
+    const servings = idea.servings === 1 ? "1 serving" : `${Recipe.servingsLabel(idea.servings)} servings`;
+    const leaves =
+      Math.abs(idea.leaves) < 50 ? "Right on what's left" : idea.leaves > 0 ? `Leaves ${kcal(idea.leaves)}` : `${kcal(-idea.leaves)} over`;
+    const numbers = `${servings} · ${kcal(idea.macros.calories)} · ${whole(idea.macros.protein)} g protein`;
+    return (
+      <div key={idea.recipe.id} style={{ position: "relative", alignSelf: "stretch" }}>
+        {index > 0 && <SLHairline style={{ position: "absolute", top: 0, left: 0, right: 0 }} />}
+        <SLPress
+          scale={0.98}
+          aria-label={`${idea.recipe.name}, ${numbers}, ${leaves}. Opens the recipe, set to ${servings}, to log it to ${Meal.spoken(meal)}`}
+          onPress={() => setSheet({ kind: "recipe", value: idea.recipe, servings: idea.servings, meal })}
+          style={{ display: "flex", width: "100%", textAlign: "left" }}
+        >
+          <HStack spacing={SL.Space.s3} style={{ flex: "1 1 auto", minWidth: 0, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}>
+            <RecipePhoto name={idea.recipe.imageName} size={48} />
+            <VStack alignment="leading" spacing={2} style={{ flex: "1 1 auto", minWidth: 0 }}>
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+                {idea.recipe.name}
+              </Text>
+              <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                {numbers}
+              </Text>
+              <Text {...slMeta()} numerals color={SL.Ink.tertiary}>
+                {leaves}
+              </Text>
+            </VStack>
+            <SLGlyph name="chevronRight" size={12} color={SL.Ink.tertiary} />
+          </HStack>
+        </SLPress>
+      </div>
+    );
+  };
+
+  const mealIdeasSection = mealIdeas && (
+    <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+      <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
+        <VStack alignment="leading" spacing={2} style={{ flex: "1 1 auto", minWidth: 0 }}>
+          <Text as="h3" {...slLead()} color={SL.Ink.primary}>
+            {`${mealIdeas.meal === Meal.snack ? "Snack" : Meal.label(mealIdeas.meal)} ideas`}
+          </Text>
+          <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+            {ideasLeftLine(mealIdeas)}
+          </Text>
+        </VStack>
+        {/* The goal the ideas are picked for, and the way to change it. */}
+        <Pressable
+          onPress={() => setSheet({ kind: "plan" })}
+          aria-label={`${mealIdeas.goal !== undefined ? `Goal: ${WeightGoal.title(mealIdeas.goal)}` : "Set a goal"}. Opens your plan`}
+          style={{ minHeight: SL.Space.hitMin, display: "flex", alignItems: "center", background: "transparent", flexShrink: 0 }}
+        >
+          <span
+            style={{
+              ...slFont(SL.TypeSize.meta, SL.Weight.semibold),
+              color: SL.Ink.primary,
+              background: SL.Surface.raised2,
+              borderRadius: SL.Radius.pill,
+              paddingLeft: SL.Space.s3,
+              paddingRight: SL.Space.s3,
+              minHeight: 30,
+              display: "inline-flex",
+              alignItems: "center",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {mealIdeas.goal !== undefined ? WeightGoal.title(mealIdeas.goal) : "Set a goal"}
+          </span>
+        </Pressable>
+      </HStack>
+      <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) }}>
+        {mealIdeas.ideas.map((idea, index) => mealIdeaRow(idea, mealIdeas.meal, index))}
+      </VStack>
+      <Text {...slMeta()} color={SL.Ink.tertiary} style={{ ...slLineHeight(SL.LineHeight.body, { size: SL.TypeSize.meta }), paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
+        {ideasWhy(mealIdeas)}
+      </Text>
+    </VStack>
+  );
+
   const ideasSection = (
     <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
       <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, paddingRight: SL.Space.s1 }}>
@@ -1391,6 +1512,27 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           />
         );
       }
+      case "recipe": {
+        const recipe = presented.value;
+        return (
+          <RecipeSheet
+            key={sheetID(presented)}
+            recipe={recipe}
+            display={display}
+            meal={presented.meal}
+            servings={presented.servings}
+            caloriesLeft={NutritionDay.hasTarget(shown) ? NutritionDay.remaining(shown) : undefined}
+            onLog={(meal, servings) => {
+              close();
+              const moment = new Date();
+              setNow(moment);
+              add(Recipe.entry(recipe, { id: foodID(moment), date: moment, meal, servings }));
+            }}
+            onSave={() => app.saveMeal(savedMealFromRecipe(recipe))}
+            onClose={close}
+          />
+        );
+      }
       case "plan":
         return <NutritionPlanSheet key="plan" onClose={close} />;
       case "history":
@@ -1456,6 +1598,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           {hero}
           {mealNudge}
           {mealsSection}
+          {mealIdeasSection}
           {ideasSection}
           {weekSection}
           {planCard}

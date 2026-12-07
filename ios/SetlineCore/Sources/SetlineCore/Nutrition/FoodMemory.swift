@@ -40,22 +40,72 @@ public enum FoodMemory {
     }
 
     /// The last things logged, newest first and one row per food, whatever
-    /// meal they were logged at.
+    /// meal they were logged at. "Newest" is when it was logged: its own
+    /// stamp, so a food added to an earlier day a minute ago comes first;
+    /// an entry without one counts from the start of its day, after the
+    /// ones logged later that day, in the order it was written. Leave
+    /// `excluding` out to keep today's own food in: what was just eaten is
+    /// what is asked for again most.
     public static func recent(
         in entries: [NutritionEntry],
         excluding dateKey: String? = nil,
-        limit: Int = 5
+        limit: Int = 5,
+        calendar: Calendar = .current
     ) -> [NutritionEntry] {
+        var days: [String: Date] = [:]
+        var stamped: [(offset: Int, moment: Date, entry: NutritionEntry)] = []
+        stamped.reserveCapacity(entries.count)
+        for (offset, entry) in entries.enumerated() where entry.date != dateKey && !entry.name.isEmpty {
+            stamped.append((offset, moment(of: entry, days: &days, calendar: calendar), entry))
+        }
+        stamped.sort { left, right in
+            left.moment != right.moment ? left.moment > right.moment : left.offset > right.offset
+        }
         var seen: Set<String> = []
         var rows: [NutritionEntry] = []
-        for entry in entries.reversed() where entry.date != dateKey && !entry.name.isEmpty {
-            let key = entry.name.lowercased()
+        for item in stamped {
+            let key = item.entry.name.lowercased()
             guard !seen.contains(key) else { continue }
             seen.insert(key)
-            rows.append(entry)
+            rows.append(item.entry)
             if rows.count == limit { break }
         }
         return rows
+    }
+
+    /// When an entry was logged: its own stamp, else the start of its day.
+    /// Days are parsed once each.
+    static func moment(of entry: NutritionEntry, days: inout [String: Date], calendar: Calendar) -> Date {
+        if let loggedAt = entry.loggedAt { return loggedAt }
+        if let known = days[entry.date] { return known }
+        let day = Schedule.date(fromKey: entry.date, calendar: calendar) ?? .distantPast
+        days[entry.date] = day
+        return day
+    }
+
+    /// What a Recent row says about when it was eaten: "lunch today",
+    /// "dinner yesterday", "breakfast Tue" within the week, "snack 24 Nov"
+    /// before that. The day is the one it was logged to.
+    public static func eaten(_ entry: NutritionEntry, now: Date = Date(), calendar: Calendar = .current) -> String {
+        let meal = Meal(rawValue: entry.meal)?.spoken ?? entry.meal.lowercased()
+        guard let day = Schedule.date(fromKey: entry.date, calendar: calendar) else { return meal }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: day), to: calendar.startOfDay(for: now)).day ?? 0
+        let when: String
+        switch days {
+        case 0: when = "today"
+        case 1: when = "yesterday"
+        case 2...6: when = formatted(day, "EEE", calendar)
+        default: when = formatted(day, "d MMM", calendar)
+        }
+        return meal.isEmpty ? when : "\(meal) \(when)"
+    }
+
+    private static func formatted(_ date: Date, _ format: String, _ calendar: Calendar) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.timeZone = calendar.timeZone
+        formatter.dateFormat = format
+        return formatter.string(from: date).replacingOccurrences(of: ".", with: "")
     }
 
     /// The same food, logged again: a new entry on this date and meal, at the

@@ -161,8 +161,11 @@ struct RecipeSheet: View {
     @State private var saved = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(recipe: Recipe, display: NumberDisplay, meal: Meal? = nil, caloriesLeft: Double? = nil,
+    /// `servings` is where the stepper starts: a meal idea opens at the
+    /// servings it was offered at.
+    init(recipe: Recipe, display: NumberDisplay, meal: Meal? = nil, servings: Double = 1, caloriesLeft: Double? = nil,
          onLog: @escaping (Meal, Double) -> Void, onSave: (() -> Void)? = nil, onClose: @escaping () -> Void) {
+        _servings = State(initialValue: servings)
         self.recipe = recipe
         self.display = display
         self.caloriesLeft = caloriesLeft

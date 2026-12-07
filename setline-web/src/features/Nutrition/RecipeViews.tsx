@@ -165,6 +165,7 @@ export function RecipeSheet({
   recipe,
   display,
   meal: initialMeal,
+  servings: initialServings,
   caloriesLeft,
   onLog,
   onSave,
@@ -173,6 +174,8 @@ export function RecipeSheet({
   recipe: Recipe;
   display: NumberDisplay;
   meal?: Meal;
+  /** Where the stepper starts: a meal idea opens at the servings it was offered at. */
+  servings?: number;
   caloriesLeft?: number;
   onLog: (meal: Meal, servings: number) => void;
   /** Copies it into My meals, where it can be changed. */
@@ -184,7 +187,7 @@ export function RecipeSheet({
     const start = initialMeal ?? recipe.meal;
     return start === Meal.preWorkout ? Meal.snack : start;
   });
-  const [servings, setServings] = useState(1);
+  const [servings, setServings] = useState(initialServings ?? 1);
   const [saved, setSaved] = useState(false);
   const reduceMotion = useReduceMotion();
   const m = Recipe.macros(recipe, { servings });

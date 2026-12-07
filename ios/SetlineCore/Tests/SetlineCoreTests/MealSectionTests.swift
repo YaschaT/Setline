@@ -220,6 +220,28 @@ final class MealSectionTests: XCTestCase {
         XCTAssertEqual(FoodMemory.recent(in: entries).map(\.name), ["Kaas", "Whey"])
     }
 
+    func testRecentIsOrderedByWhenItWasLoggedAndKeepsTodaysOwnFood() {
+        let entries = [
+            entry("Kipfilet", date: "2026-09-10", meal: "Lunch", loggedAt: LegacyAdapter.isoDate("2026-09-10T10:40:00.000Z")),
+            // Added to yesterday's dinner, but only just now.
+            entry("Lasagne", date: "2026-09-09", meal: "Avondeten", loggedAt: LegacyAdapter.isoDate("2026-09-10T11:05:00.000Z")),
+            entry("Havermout", date: "2026-09-10", meal: "Ontbijt"),
+            entry("Appel", date: "2026-09-08", meal: "Snack"),
+        ]
+        XCTAssertEqual(
+            FoodMemory.recent(in: entries, limit: 4, calendar: calendar).map(\.name),
+            ["Lasagne", "Kipfilet", "Havermout", "Appel"]
+        )
+    }
+
+    func testARecentRowSaysWhichMealAndDayItWasEatenAt() {
+        let now = LegacyAdapter.isoDate("2026-09-10T15:00:00.000Z")!
+        XCTAssertEqual(FoodMemory.eaten(entry("A", date: "2026-09-10", meal: "Lunch"), now: now, calendar: calendar), "lunch today")
+        XCTAssertEqual(FoodMemory.eaten(entry("A", date: "2026-09-09", meal: "Avondeten"), now: now, calendar: calendar), "dinner yesterday")
+        XCTAssertEqual(FoodMemory.eaten(entry("A", date: "2026-09-07", meal: "Ontbijt"), now: now, calendar: calendar), "breakfast Mon")
+        XCTAssertEqual(FoodMemory.eaten(entry("A", date: "2026-08-24", meal: "Snack"), now: now, calendar: calendar), "snack 24 Aug")
+    }
+
     func testAnAccountThatHasLoggedNothingIsOfferedNothing() {
         // 42b's rule: no fabricated foods, no suggestions, no estimates.
         XCTAssertTrue(FoodMemory.often(at: .ontbijt, in: []).isEmpty)
