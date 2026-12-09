@@ -315,9 +315,10 @@ struct NutritionPlanCard: View {
                     SLGlyph(name: .chevronRight, size: 12).foregroundStyle(SL.Ink.tertiary)
                 }
                 HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                    // Nothing is reached before the plan is set up, so no lime.
                     Image(systemName: pending == nil ? plan.symbol : "hourglass")
                         .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(pending == nil ? plan.ink : SL.Ink.secondary)
+                        .foregroundStyle(pending == nil && plan.isSetUp ? plan.ink : SL.Ink.secondary)
                     VStack(alignment: .leading, spacing: 3) {
                         Text(pending?.headline ?? plan.headline).slLead(SL.Weight.semibold).foregroundStyle(SL.Ink.primary)
                         Text(pending?.detail(app.display) ?? plan.sentence)
@@ -365,11 +366,12 @@ struct NutritionPlanCard: View {
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                // Plain either way: Log food is the one lime button on Nutrition.
                 Text(plan.isSetUp ? "Open your plan" : "Set up my plan")
                     .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                    .foregroundStyle(plan.isSetUp ? SL.Ink.primary : SL.Signal.onAction)
+                    .foregroundStyle(SL.Ink.primary)
                     .frame(maxWidth: .infinity, minHeight: 46)
-                    .background(Capsule().fill(plan.isSetUp ? SL.Surface.raised2 : SL.Signal.action))
+                    .background(Capsule().fill(SL.Surface.raised2))
                     .padding(.top, SL.Space.s1)
             }
             .padding(SL.Space.s4)

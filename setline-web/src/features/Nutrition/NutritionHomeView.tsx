@@ -395,14 +395,16 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     </SLPress>
   );
 
+  // Information, not a warning: plain ink, no circle, a plain pill.
+  const nudgeCard = { alignSelf: "stretch" as const, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3, paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) };
+  const missingMeal = isToday ? MealWindow.missing({ entries: app.nutritionEntries, now }) : undefined;
+
+  /** A meal whose reminder time has passed with nothing logged, above the meals, with the way to log it. */
   const mealNudge = (() => {
-    if (!isToday) return null;
-    const missing = MealWindow.missing({ entries: app.nutritionEntries, now });
-    // Information, not a warning: plain ink, no circle, the one action in lime.
-    const card = { alignSelf: "stretch" as const, paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3, paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) };
+    const missing = missingMeal;
     if (missing) {
       return (
-        <HStack spacing={SL.Space.s3} style={card}>
+        <HStack spacing={SL.Space.s3} style={nudgeCard}>
           <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center" }}>
             <SFSymbol name="bell.badge.fill" size={16} weight={600} color={SL.Ink.secondary} />
           </span>
@@ -422,9 +424,14 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
         </HStack>
       );
     }
-    if (!mealReminders && !remindersOffered) {
+    return null;
+  })();
+
+  /** While reminders are off, the app offers them once: under the meals, so the meals stay on the first screen. */
+  const remindersOffer = (() => {
+    if (isToday && !missingMeal && !mealReminders && !remindersOffered) {
       return (
-        <HStack alignment="top" spacing={SL.Space.s3} style={card}>
+        <HStack alignment="top" spacing={SL.Space.s3} style={nudgeCard}>
           <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center", paddingTop: 2 }}>
             <SFSymbol name="bell.fill" size={15} weight={600} color={SL.Ink.secondary} />
           </span>
@@ -1043,12 +1050,14 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           {isToday ? `to ${Meal.spoken(heroMeal)}` : `to ${Meal.spoken(heroMeal)}, ${formatEnUS(selectedDate, "EEE")}`}
         </Text>
         <Spacer minLength={SL.Space.s2} />
+        {/* A link like History, not lime: Log food is this screen's one lime button. */}
         <Pressable
           onPress={() => openAdd(heroMeal)}
           aria-label="See all. Opens all your foods, meals and recipes"
-          style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), color: SL.Signal.action, minHeight: SL.Space.hitMin, background: "transparent", flexShrink: 0, whiteSpace: "nowrap" }}
+          style={{ ...slFont(SL.TypeSize.meta, SL.Weight.semibold), color: SL.Ink.secondary, display: "flex", alignItems: "center", gap: 6, minHeight: SL.Space.hitMin, background: "transparent", flexShrink: 0, whiteSpace: "nowrap" }}
         >
           See all
+          <SLGlyph name="chevronRight" size={11} />
         </Pressable>
       </HStack>
       <div style={{ alignSelf: "stretch", display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: SL.Space.s2 }}>
@@ -1473,7 +1482,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
             color: SL.Ink.primary,
           }}
         >
-          <SFSymbol name="arrow.counterclockwise" size={12} weight={700} color={SL.Signal.action} />
+          <SFSymbol name="arrow.counterclockwise" size={12} weight={700} color={SL.Ink.secondary} />
           <Text {...slMeta(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={1} style={{ flexShrink: 0 }}>
             Same as yesterday
           </Text>
@@ -1698,6 +1707,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           {hero}
           {mealNudge}
           {mealsSection}
+          {remindersOffer}
           {mealIdeasSection}
           {ideasSection}
           {weekSection}

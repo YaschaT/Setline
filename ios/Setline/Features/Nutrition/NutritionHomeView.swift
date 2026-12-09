@@ -130,8 +130,8 @@ struct NutritionHomeView: View {
     }
 
     /// The in-app side of the meal reminders: a meal whose reminder time has
-    /// passed with nothing logged says so here, with the way to log it; and
-    /// while reminders are off, the app offers them once.
+    /// passed with nothing logged says so here, above the meals, with the
+    /// way to log it.
     @ViewBuilder
     private var mealNudge: some View {
         if isToday, let missing = MealWindow.missing(entries: app.nutritionEntries, now: now) {
@@ -167,7 +167,15 @@ struct NutritionHomeView: View {
             .padding(.horizontal, SL.Space.s4)
             .slListCard(radius: SL.Radius.xl)
             .accessibilityElement(children: .contain)
-        } else if isToday, !mealReminders, !remindersOffered {
+        }
+    }
+
+    /// While reminders are off, the app offers them once: under the meals,
+    /// so the meals stay on the first screen.
+    @ViewBuilder
+    private var remindersOffer: some View {
+        if isToday, !mealReminders, !remindersOffered,
+           MealWindow.missing(entries: app.nutritionEntries, now: now) == nil {
             HStack(alignment: .top, spacing: SL.Space.s3) {
                 Image(systemName: "bell.fill")
                     .font(.system(size: 15, weight: .semibold))
@@ -247,6 +255,7 @@ struct NutritionHomeView: View {
                     // type grows with every block (`iphone-debug-stack-overflow`).
                     AnyView(mealNudge)
                     AnyView(mealsSection)
+                    AnyView(remindersOffer)
                     AnyView(mealIdeasSection)
                     AnyView(ideasSection)
                     AnyView(weekSection)
@@ -989,12 +998,16 @@ struct NutritionHomeView: View {
                 }
                 if !large { whereTo.lineLimit(1) }
                 Spacer(minLength: SL.Space.s2)
+                // A link like History, not lime: Log food is this screen's one
+                // lime button.
                 Button { openAdd(heroMeal) } label: {
-                    Text("See all")
-                        .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))
-                        .foregroundStyle(SL.Signal.action)
-                        .frame(minHeight: SL.Space.hitMin)
-                        .contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        Text("See all").slMeta(SL.Weight.semibold)
+                        SLGlyph(name: .chevronRight, size: 11)
+                    }
+                    .foregroundStyle(SL.Ink.secondary)
+                    .frame(minHeight: SL.Space.hitMin)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityHint("Opens all your foods, meals and recipes")
@@ -1545,7 +1558,7 @@ struct NutritionHomeView: View {
         let label = HStack(spacing: SL.Space.s2) {
             Image(systemName: "arrow.counterclockwise")
                 .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(SL.Signal.action)
+                .foregroundStyle(SL.Ink.secondary)
             Text("Same as yesterday")
                 .foregroundStyle(SL.Ink.primary)
                 .font(.sl(SL.TypeSize.meta, SL.Weight.semibold))

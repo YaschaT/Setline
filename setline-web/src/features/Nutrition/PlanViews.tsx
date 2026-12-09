@@ -315,8 +315,8 @@ export const NutritionPlan = {
 };
 
 /** The verdict's mark, inline with its headline: no circle behind it. */
-function PlanSymbol({ plan, size }: { plan: NutritionPlan; size: number }) {
-  const ink = NutritionPlan.ink(plan);
+function PlanSymbol({ plan, size, color }: { plan: NutritionPlan; size: number; color?: string }) {
+  const ink = color ?? NutritionPlan.ink(plan);
   const name = NutritionPlan.symbol(plan);
   return (
     <span aria-hidden style={{ flexShrink: 0, alignSelf: "flex-start", paddingTop: 3 }}>
@@ -381,7 +381,8 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
               <GoalSymbol name="hourglass" size={15} weight={700} color={SL.Ink.secondary} />
             </span>
           ) : (
-            <PlanSymbol plan={plan} size={15} />
+            // Nothing is reached before the plan is set up, so no lime.
+            <PlanSymbol plan={plan} size={15} color={setUp ? undefined : SL.Ink.secondary} />
           )}
           <VStack alignment="leading" spacing={3} style={{ minWidth: 0 }}>
             <Text {...slLead(SL.Weight.semibold)} color={SL.Ink.primary}>{headline}</Text>
@@ -415,10 +416,11 @@ export function NutritionPlanCard({ plan, onOpen }: { plan: NutritionPlan; onOpe
             alignItems: "center",
             justifyContent: "center",
             borderRadius: 999,
-            background: setUp ? SL.Surface.raised2 : SL.Signal.action,
+            // Plain either way: Log food is the one lime button on Nutrition.
+            background: SL.Surface.raised2,
           }}
         >
-          <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} color={setUp ? SL.Ink.primary : SL.Signal.onAction}>
+          <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} color={SL.Ink.primary}>
             {setUp ? "Open your plan" : "Set up my plan"}
           </Text>
         </div>

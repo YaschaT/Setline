@@ -345,14 +345,15 @@ struct AddFoodSheet: View {
         }
     }
 
+    /// Tally leads in lime; the other three are plain, so it stands out.
     private func wayTile(_ title: String, detail: String, symbol: String, lead: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
                 Image(systemName: symbol)
                     .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(lead ? SL.Signal.onAction : SL.Signal.action)
+                    .foregroundStyle(lead ? SL.Signal.onAction : SL.Ink.primary)
                     .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: SL.Radius.sm, style: .continuous).fill(lead ? SL.Signal.action : SL.Signal.actionTint))
+                    .background(RoundedRectangle(cornerRadius: SL.Radius.sm, style: .continuous).fill(lead ? SL.Signal.action : SL.Surface.hairlineStrong))
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title).slBody(SL.Weight.semibold).foregroundStyle(SL.Ink.primary).lineLimit(1).minimumScaleFactor(0.85)
                     Text(detail).font(.sl(SL.TypeSize.micro, SL.Weight.regular)).foregroundStyle(SL.Ink.secondary)

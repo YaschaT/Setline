@@ -227,8 +227,9 @@ export function AddFoodSheet({
           boxShadow: `inset 0 0 0 ${SL.Metric.border}px ${lead ? colorOpacity(SL.Signal.action, 0.45) : "transparent"}`,
         }}
       >
-        <div style={{ width: 32, height: 32, flexShrink: 0, borderRadius: SL.Radius.sm, background: lead ? SL.Signal.action : SL.Signal.actionTint, display: "grid", placeItems: "center" }}>
-          <SFSymbol name={symbol} size={16} weight={600} color={lead ? SL.Signal.onAction : SL.Signal.action} />
+        {/* Tally leads in lime; the other three are plain, so it stands out. */}
+        <div style={{ width: 32, height: 32, flexShrink: 0, borderRadius: SL.Radius.sm, background: lead ? SL.Signal.action : SL.Surface.hairlineStrong, display: "grid", placeItems: "center" }}>
+          <SFSymbol name={symbol} size={16} weight={600} color={lead ? SL.Signal.onAction : SL.Ink.primary} />
         </div>
         <VStack alignment="leading" spacing={1} style={{ flex: "0 1 auto", minWidth: 0 }}>
           <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary} lineLimit={1} minimumScaleFactor={0.85} style={{ maxWidth: "100%" }}>
