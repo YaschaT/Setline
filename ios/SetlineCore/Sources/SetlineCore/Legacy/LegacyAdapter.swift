@@ -383,6 +383,13 @@ public enum LegacyAdapter {
         (state[dayActivitiesKey]?.arrayValue ?? []).compactMap { decodeValue($0) }
     }
 
+    /// Cardio and stretching planned ahead, once or every week.
+    public static let activityPlansKey = "iosActivityPlans"
+
+    public static func activityPlans(from state: LegacyState) -> [ActivityPlan] {
+        (state[activityPlansKey]?.arrayValue ?? []).compactMap { decodeValue($0) }
+    }
+
     /// Saved meals as stored, newest first; `nil` when the account has never held any.
     public static func savedMeals(from state: LegacyState) -> [JSONValue]? {
         state[savedMealsKey]?.arrayValue

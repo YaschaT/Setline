@@ -2,11 +2,14 @@ import SwiftUI
 import SetlineCore
 
 /// Under today's workout: what else today held — an incline walk, a
-/// stretch — one line each, and the way to add one. Before a workout it
-/// also offers that workout's warm-up. Neutral throughout: the lime stays
-/// with Start training.
+/// stretch — one line each, and the way to add one. What was planned for
+/// today and isn't done yet comes first, ready to start. Before a workout
+/// it also offers that workout's warm-up. Neutral throughout: the lime
+/// stays with Start training.
 struct DayActivityCard: View {
     let activities: [DayActivity]
+    /// Today's plans; the ones not done yet get a row of their own.
+    let planned: [ActivityPlan.OnDay]
     /// The workout still ahead today, whose warm-up is offered.
     let warmupFor: WorkoutDay?
     let onOpen: (ActivitySheet.Opening) -> Void
@@ -15,14 +18,24 @@ struct DayActivityCard: View {
         warmupFor != nil && !activities.contains { $0.kind == .warmup }
     }
 
+    private var toDo: [ActivityPlan] { planned.filter { $0.done == nil }.map(\.plan) }
+
+    /// "30 min", "1 of 2 planned · 30 min": what's done, and what's left of the plan.
+    private var meta: String {
+        let minutes = "\(activities.reduce(0) { $0 + $1.minutes }) min"
+        guard !planned.isEmpty else { return minutes }
+        let done = planned.count - toDo.count
+        return activities.isEmpty ? "\(planned.count) planned" : "\(done) of \(planned.count) planned · \(minutes)"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: SL.Space.s2) {
-            if !activities.isEmpty {
+            if !activities.isEmpty || !planned.isEmpty {
                 HStack(alignment: .firstTextBaseline) {
                     SLOverline(text: "Also today")
                         .accessibilityAddTraits(.isHeader)
                     Spacer()
-                    Text("\(activities.reduce(0) { $0 + $1.minutes }) min")
+                    Text(meta)
                         .slMeta()
                         .slNumerals()
                         .foregroundStyle(SL.Ink.secondary)
@@ -30,6 +43,14 @@ struct DayActivityCard: View {
                 .padding(.horizontal, SL.Space.s1)
             }
             VStack(spacing: 0) {
+                ForEach(Array(toDo.enumerated()), id: \.element.id) { index, plan in
+                    if index > 0 { SLHairline() }
+                    row(symbol: plan.symbol, title: plan.title, detail: "Planned · \(plan.summary)", chevron: true) {
+                        onOpen(.planned(plan))
+                    }
+                    .accessibilityHint("Start it with a timer, or log it")
+                }
+                if !toDo.isEmpty, !activities.isEmpty { SLHairline() }
                 ForEach(Array(activities.enumerated()), id: \.element.id) { index, activity in
                     if index > 0 { SLHairline() }
                     row(symbol: activity.symbol, title: activity.title, detail: activity.summary, chevron: true) {
@@ -38,7 +59,7 @@ struct DayActivityCard: View {
                     .accessibilityHint("Change or delete it")
                 }
                 if offersWarmup, let workout = warmupFor {
-                    if !activities.isEmpty { SLHairline() }
+                    if !activities.isEmpty || !toDo.isEmpty { SLHairline() }
                     let warmup = GeneralWarmup.make(exerciseIDs: workout.exercises.map(\.exerciseID))
                     row(symbol: "flame", title: "Warm-up for \(workout.short)",
                         detail: "about \(warmup.minutes) min · \(warmup.moves.contains(where: \.band) ? "bands and mobility" : "mobility")",
@@ -47,7 +68,7 @@ struct DayActivityCard: View {
                     }
                     .accessibilityHint("Shows the moves, with a timer")
                 }
-                if !activities.isEmpty || offersWarmup { SLHairline() }
+                if !activities.isEmpty || !toDo.isEmpty || offersWarmup { SLHairline() }
                 row(symbol: "plus", title: "Cardio or stretching", detail: nil, chevron: false) {
                     onOpen(.new(.cardio))
                 }

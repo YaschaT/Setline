@@ -29,6 +29,8 @@ import { NumberDisplay } from "../../core/Engine/NumberDisplay";
 import { ProgressOverview, Agenda_weekLabel } from "../../core/Progress/ProgressOverview";
 import type { TrainingSession, WorkoutDay } from "../../core/Domain/Model";
 import { DayPlanSheet } from "./DayPlanSheet";
+import { DayActivity } from "../../core/Domain/DayActivity";
+import { ActivityPlan } from "../../core/Domain/ActivityPlan";
 import { StripDay } from "./WeekStrip";
 import { SessionDetailView } from "../Progress/SessionDetailView";
 
@@ -291,7 +293,30 @@ export function AgendaSheet({
     </VStack>
   );
 
+  /** "+ Incline walk 30 min · Stretching 15 min": done, then still planned. */
+  const extrasLine = (day: AgendaDay): string | undefined => {
+    const logged = DayActivity.on(app.dayActivities, day.key).filter((a) => a.kind !== "warmup");
+    const open = app.plannedActivities(day.key).filter((p) => p.done === undefined).map((p) => p.plan);
+    const parts = [...logged.map((a) => `${DayActivity.title(a)} ${a.minutes} min`), ...open.map((p) => `${ActivityPlan.title(p)} ${p.minutes} min`)];
+    return parts.length === 0 ? undefined : `+ ${parts.join(" · ")}`;
+  };
+
+  /** The day's session, and under it the cardio and stretching it holds. */
   const rowMain = (day: AgendaDay): ReactNode => {
+    const extras = extrasLine(day);
+    return (
+      <VStack alignment="leading" spacing={3} style={{ minWidth: 0 }}>
+        {rowCore(day)}
+        {extras !== undefined && (
+          <Text {...slMeta()} numerals color={SL.Ink.tertiary}>
+            {extras}
+          </Text>
+        )}
+      </VStack>
+    );
+  };
+
+  const rowCore = (day: AgendaDay): ReactNode => {
     const content = day.content;
     switch (content.kind) {
       case "session":

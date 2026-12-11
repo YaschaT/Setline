@@ -157,6 +157,8 @@ export const SyncQueue = {
 
         case "upsertDayActivity":
         case "removeDayActivity":
+        case "upsertActivityPlan":
+        case "removeActivityPlan":
           if (!rows.some((row) => row.title === "Cardio and stretching")) {
             rows.push(SyncQueue_Row.make({ title: "Cardio and stretching", detail: "Added or changed" }));
           }

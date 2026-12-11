@@ -71,6 +71,8 @@ public struct DayActivity: Codable, Equatable, Sendable, Identifiable {
     public var link: String?
     /// The moves of a warm-up, by name.
     public var moves: [String]?
+    /// The plan it was started from (`ActivityPlan.id`), which it ticks off.
+    public var planID: String?
     /// When it was logged, seconds since 1970 (a number, so both clients
     /// read it the same way).
     public var loggedAt: Double

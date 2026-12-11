@@ -11,6 +11,10 @@ import SetlineCore
 ///
 /// A date whose session is logged cannot be assigned at all (41g): it belongs
 /// to what was done on it, and the sheet points at the session instead.
+///
+/// Under the sessions, a date still to come also holds cardio and stretching
+/// planned on it, once or every week. Those are saved as they're made; the
+/// button at the bottom only ever changes the session.
 struct DayPlanSheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -21,6 +25,12 @@ struct DayPlanSheet: View {
     let onClose: () -> Void
 
     @State private var chosen: DayPlan.Option?
+    @State private var activity: PlannedActivity?
+
+    private struct PlannedActivity: Identifiable {
+        let opening: ActivitySheet.Opening
+        var id: String { opening.id }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -30,17 +40,28 @@ struct DayPlanSheet: View {
             if plan.isLocked {
                 locked
             } else {
-                options
-                Text(plan.note(for: selection))
-                    .slMeta()
-                    .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.meta)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(SL.Ink.tertiary)
-                    .padding(.top, 14)
-                Spacer(minLength: SL.Space.s3)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 0) {
+                        options
+                        Text(plan.note(for: selection))
+                            .slMeta()
+                            .slLineHeight(SL.LineHeight.body, size: SL.TypeSize.meta)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .foregroundStyle(SL.Ink.tertiary)
+                            .padding(.top, 14)
+                        if plansExtras { extras.padding(.top, 26) }
+                    }
+                    // Room for the chosen row's fill, which reaches 12 past
+                    // the text on each side.
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, SL.Space.s3)
+                }
+                .padding(.horizontal, -12)
+                .scrollBounceBehavior(.basedOnSize)
                 Button { onApply(selection) } label: { Text(plan.confirmTitle(for: selection)) }
                     .buttonStyle(SLPrimaryButtonStyle())
                     .disabled(plan.change(for: selection, programKey: app.programKey) == nil)
+                    .padding(.top, SL.Space.s2)
             }
         }
         .padding(.horizontal, SL.Space.gutterSession)
@@ -51,6 +72,10 @@ struct DayPlanSheet: View {
         .presentationDetents(detents)
         .presentationDragIndicator(.hidden)
         .presentationBackground(SL.Surface.raised)
+        .sheet(item: $activity) { presented in
+            ActivitySheet(opening: presented.opening, workout: nil, history: app.dayActivities,
+                          onClose: { activity = nil })
+        }
         .slRespondsToTextSize()
     }
 
@@ -60,7 +85,9 @@ struct DayPlanSheet: View {
         if typeSize.isAccessibilitySize { return [.large] }
         // 41e opens 150 from the top of the frame, 41g at the height of the
         // three lines it has to say.
-        return plan.isLocked ? [.height(374)] : [.fraction(0.82)]
+        if plan.isLocked { return [.height(374)] }
+        // A date still to come also holds cardio and stretching, under the sessions.
+        return plansExtras ? [.large] : [.fraction(0.82)]
     }
 
     /// 41f opens on the way back, because undoing a change is the likeliest
@@ -141,6 +168,65 @@ struct DayPlanSheet: View {
             }
             .buttonStyle(.plain)
         }
+    }
+
+    // MARK: - Cardio and stretching on this date
+
+    /// Today and the days ahead; a past date only keeps what was logged.
+    private var plansExtras: Bool { plan.dateKey >= Schedule.dateKey(Date()) }
+
+    private var weekday: String { WeekPlan.fullWeekday(plan.date) }
+
+    private var extras: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            eyebrow("ALSO ON \(weekday.uppercased())")
+            ForEach(app.plannedActivities(on: plan.dateKey)) { item in
+                extraRow(
+                    symbol: item.plan.symbol,
+                    title: item.plan.title,
+                    detail: [item.done == nil ? nil : "Done", item.plan.summary, item.plan.weekly ? "every \(weekday)" : nil]
+                        .compactMap { $0 }.joined(separator: " · ")
+                ) {
+                    activity = PlannedActivity(opening: .editPlan(item.plan, on: plan.date))
+                }
+                .accessibilityHint("Change it, or take it off")
+            }
+            extraRow(symbol: "plus", title: "Cardio or stretching", detail: nil) {
+                activity = PlannedActivity(opening: .plan(on: plan.date))
+            }
+            .accessibilityHint("Plan it on this day, or every \(weekday)")
+        }
+    }
+
+    private func extraRow(symbol: String, title: String, detail: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                    .frame(width: 32, height: 32)
+                    .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .slLead()
+                        .foregroundStyle(SL.Ink.primary)
+                    if let detail {
+                        Text(detail)
+                            .slMeta()
+                            .slNumerals()
+                            .foregroundStyle(SL.Ink.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: SL.Space.s2)
+            }
+            .frame(minHeight: 54)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLRowButtonStyle())
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - 41e/41f · what this date can hold

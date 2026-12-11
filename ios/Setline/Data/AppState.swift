@@ -81,6 +81,8 @@ final class AppState {
     private(set) var customWorkouts: [CustomWorkout] = []
     /// Cardio, stretching and warm-ups, newest first.
     private(set) var dayActivities: [DayActivity] = []
+    /// Cardio and stretching planned ahead, once or every week.
+    private(set) var activityPlans: [ActivityPlan] = []
 
     private(set) var nutritionEntries: [NutritionEntry] = []
     private(set) var targets: NutritionTargets?
@@ -529,6 +531,9 @@ final class AppState {
         programReplacements = LegacyAdapter.programReplacements(from: next)
         customExercises = LegacyAdapter.customExercises(from: next)
         customWorkouts = LegacyAdapter.customWorkouts(from: next)
+        if changed(LegacyAdapter.activityPlansKey) {
+            activityPlans = LegacyAdapter.activityPlans(from: next)
+        }
         if changed(LegacyAdapter.dayActivitiesKey) {
             dayActivities = LegacyAdapter.dayActivities(from: next)
         }
@@ -1069,6 +1074,21 @@ final class AppState {
 
     func removeActivity(id: String) {
         Task { await commit([StateChange(.removeDayActivity(id: id))]) }
+    }
+
+    /// Kept with the account (`iosActivityPlans`).
+    func savePlan(_ plan: ActivityPlan) {
+        guard let value = LegacyAdapter.jsonValue(plan) else { return }
+        Task { await commit([StateChange(.upsertActivityPlan(value))]) }
+    }
+
+    func removePlan(id: String) {
+        Task { await commit([StateChange(.removeActivityPlan(id: id))]) }
+    }
+
+    /// A date's plans, each with what was logged for it.
+    func plannedActivities(on dateKey: String) -> [ActivityPlan.OnDay] {
+        ActivityPlan.onDay(dateKey, plans: activityPlans, activities: dayActivities)
     }
 
     // MARK: - Saved meals

@@ -334,6 +334,24 @@ export const StateMerge = {
         break;
       }
 
+      case "upsertActivityPlan": {
+        const id = JSONValue.stringValue(JSONValue.get(kind.value, "id"));
+        if (id === undefined) break;
+        const list = [...(JSONValue.arrayValue(raw[LegacyAdapter.activityPlansKey]) ?? [])];
+        const index = list.findIndex((item) => JSONValue.stringValue(JSONValue.get(item, "id")) === id);
+        if (index !== -1) list[index] = kind.value;
+        else list.unshift(kind.value);
+        raw[LegacyAdapter.activityPlansKey] = list;
+        break;
+      }
+
+      case "removeActivityPlan": {
+        const list = JSONValue.arrayValue(raw[LegacyAdapter.activityPlansKey]);
+        if (list === undefined) break;
+        raw[LegacyAdapter.activityPlansKey] = list.filter((item) => JSONValue.stringValue(JSONValue.get(item, "id")) !== kind.id);
+        break;
+      }
+
       case "setAccountValue":
         // The last one written wins; `null` clears it explicitly.
         if (!LegacyAdapter.accountValueKeys.has(kind.key)) break;

@@ -373,8 +373,30 @@ struct AgendaSheet: View {
         .accessibilityAction(named: "Change this day") { planning = PlannedDate(date: day.date) }
     }
 
-    @ViewBuilder
+    /// The day's session, and under it the cardio and stretching it holds.
     private func rowMain(_ day: AgendaDay) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            rowCore(day)
+            if let extras = extrasLine(day) {
+                Text(extras)
+                    .slMeta()
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// "+ Incline walk 30 min · Stretching 15 min": done, then still planned.
+    private func extrasLine(_ day: AgendaDay) -> String? {
+        let logged = app.dayActivities.on(day.key).filter { $0.kind != .warmup }
+        let open = app.plannedActivities(on: day.key).filter { $0.done == nil }.map(\.plan)
+        let parts = logged.map { "\($0.title) \($0.minutes) min" } + open.map { "\($0.title) \($0.minutes) min" }
+        return parts.isEmpty ? nil : "+ " + parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private func rowCore(_ day: AgendaDay) -> some View {
         switch day.content {
         case .session(let session):
             rowText("Done", "\(session.dayLabel) · \(setsLine(session))")

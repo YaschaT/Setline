@@ -4,7 +4,7 @@
 // the last time, so a regular incline walk is one tap.
 import { useEffect, useState, type CSSProperties } from "react";
 import { SL, slFont } from "../../design/tokens";
-import { Alert, HStack, Spacer, Text, VStack } from "../../design/swiftui";
+import { Alert, ConfirmationDialog, HStack, Spacer, Text, Toggle, VStack } from "../../design/swiftui";
 import { SLOutlineButton, SLPrimaryButton, SLQuietButton } from "../../design/SetlineTokens";
 import { Presentation, PressButton } from "../../design/support";
 import { SFSymbol } from "../../design/SFSymbol";
@@ -19,10 +19,38 @@ import {
   type DayActivity_Kind, type DayActivity_Machine, type DayActivity_Setting,
 } from "../../core/Domain/DayActivity";
 import type { WorkoutDay } from "../../core/Domain/Model";
+import { ActivityPlan } from "../../core/Domain/ActivityPlan";
+import { WeekPlan } from "../../core/Engine/WeekPlan";
 import { BodyProfilePreference } from "../Nutrition/PlanViews";
 import { bareInput } from "../Nutrition/AddFoodSheet";
 
-export type ActivitySheet_Opening = { kind: "new"; value: DayActivity_Kind } | { kind: "edit"; value: DayActivity };
+export type ActivitySheet_Opening =
+  | { kind: "new"; value: DayActivity_Kind }
+  | { kind: "edit"; value: DayActivity }
+  /** Today's planned one, started or logged from the card. */
+  | { kind: "planned"; value: ActivityPlan }
+  /** Cardio or stretching put on a date ahead. */
+  | { kind: "plan"; date: Date }
+  | { kind: "editPlan"; value: ActivityPlan; date: Date };
+
+export const ActivitySheet_openingID = (opening: ActivitySheet_Opening): string => {
+  switch (opening.kind) {
+    case "new":
+      return `activity-${opening.value}`;
+    case "edit":
+      return `activity-${opening.value.id}`;
+    case "planned":
+      return `activity-planned-${opening.value.id}`;
+    case "plan":
+      return `activity-plan-${Schedule.dateKey(opening.date)}`;
+    case "editPlan":
+      return `activity-editplan-${opening.value.id}`;
+  }
+};
+
+/** "Sunday 20 Dec" */
+export const ActivitySheet_dayAndDate = (date: Date): string =>
+  `${WeekPlan.fullWeekday(date)} ${date.getDate()} ${date.toLocaleDateString("en-US", { month: "short" })}`;
 
 export const ActivitySheet_kindTitle = (kind: DayActivity_Kind): string =>
   kind === "cardio" ? "Cardio" : kind === "stretch" ? "Stretching" : "Warm-up";
@@ -54,10 +82,17 @@ export function ActivitySheet({
 }) {
   const app = useApp();
   const editing = opening.kind === "edit" ? opening.value : undefined;
+  const editingPlan = opening.kind === "editPlan" ? opening.value : undefined;
+  const startedPlan = opening.kind === "planned" ? opening.value : undefined;
+  const planDate = opening.kind === "plan" || opening.kind === "editPlan" ? opening.date : undefined;
+  const weekday = planDate ? WeekPlan.fullWeekday(planDate) : "";
 
   const [initial] = useState(() => {
-    const kind = opening.kind === "edit" ? opening.value.kind : opening.value;
-    const base = opening.kind === "edit" ? opening.value : DayActivity.lastKind(history, kind);
+    const fromPlan = editingPlan ?? startedPlan;
+    const kind: DayActivity_Kind =
+      opening.kind === "edit" ? opening.value.kind : opening.kind === "new" ? opening.value : fromPlan ? fromPlan.kind : "cardio";
+    const base =
+      opening.kind === "edit" ? opening.value : fromPlan ? ActivityPlan.activity(fromPlan, fromPlan.date) : DayActivity.lastKind(history, kind);
     const machine: DayActivity_Machine = base?.machine ?? DayActivity.lastKind(history, "cardio")?.machine ?? "inclineWalk";
     const defaults = Machine.defaults(machine);
     return {
@@ -69,6 +104,7 @@ export function ActivitySheet({
       level: base?.level ?? defaults.level ?? 8,
       zone: base?.zone ?? (kind === "cardio" ? 2 : undefined),
       link: base?.link ?? DayActivity.lastKind(history, "stretch")?.link ?? "",
+      weekly: editingPlan?.weekly ?? true,
     };
   });
   const [kind, setKind] = useState<DayActivity_Kind>(initial.kind);
@@ -79,6 +115,8 @@ export function ActivitySheet({
   const [level, setLevel] = useState(initial.level);
   const [zone, setZone] = useState<number | undefined>(initial.zone);
   const [link, setLink] = useState(initial.link);
+  const [weekly, setWeekly] = useState(initial.weekly);
+  const [confirmsRemovePlan, setConfirmsRemovePlan] = useState(false);
 
   const [startedAt, setStartedAt] = useState<number | undefined>(undefined);
   const [pausedAt, setPausedAt] = useState<number | undefined>(undefined);
@@ -382,6 +420,7 @@ export function ActivitySheet({
           ? DayActivity.make({ date, kind: "stretch", minutes, link: linkURL })
           : DayActivity.make({ date, kind: "warmup", minutes: minutesDone, moves: warmup.moves.map((m) => m.name) });
     activity = { ...activity, minutes: minutesDone };
+    if (startedPlan) activity = { ...activity, planID: startedPlan.id };
     if (editing) {
       activity = { ...activity, id: editing.id, date: editing.date, loggedAt: editing.loggedAt };
       if (editing.kind === "warmup" && !running) activity = { ...activity, moves: editing.moves, minutes: editing.minutes };
@@ -484,11 +523,74 @@ export function ActivitySheet({
     </VStack>
   );
 
+  // MARK: - Every week
+
+  const repeatRow = (
+    <div style={{ ...card, padding: `${SL.Space.s3}px ${SL.Space.s4 + SL.Metric.border}px`, minHeight: 56, justifyContent: "center" }}>
+      <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
+        <VStack alignment="leading" spacing={1} style={{ flex: "1 1 0", minWidth: 0 }}>
+          <Text {...slBody(SL.Weight.medium)} color={SL.Ink.primary}>
+            {`Every ${weekday}`}
+          </Text>
+          <Text {...slMeta()} color={SL.Ink.secondary}>
+            {weekly ? "Repeats each week. Change a single week from its day." : `Only on ${planDate ? ActivitySheet_dayAndDate(planDate) : weekday}.`}
+          </Text>
+        </VStack>
+        <Toggle isOn={weekly} onChange={setWeekly} aria-label={`Every ${weekday}`} />
+      </HStack>
+    </div>
+  );
+
+  /** What the sheet holds now, as a plan for its date. */
+  const planSnapshot = (): ActivityPlan | undefined => {
+    if (!planDate) return undefined;
+    const settings = Machine.settings(machine);
+    const cardio = kind === "cardio";
+    const plan = ActivityPlan.make({
+      date: Schedule.dateKey(planDate),
+      weekly,
+      kind,
+      machine: cardio ? machine : undefined,
+      minutes,
+      incline: cardio && settings.includes("incline") ? incline : undefined,
+      speed: cardio && settings.includes("speed") ? speed : undefined,
+      level: cardio && settings.includes("level") ? level : undefined,
+      zone: cardio ? zone : undefined,
+      link: kind === "stretch" ? linkURL : undefined,
+    });
+    if (!editingPlan) return plan;
+    // A weekly plan keeps the week it started and the weeks it skips.
+    const kept: ActivityPlan = {
+      ...plan,
+      id: editingPlan.id,
+      createdAt: editingPlan.createdAt,
+      date: editingPlan.weekly && weekly ? editingPlan.date : Schedule.dateKey(planDate),
+    };
+    if (weekly && editingPlan.skips) kept.skips = editingPlan.skips;
+    else delete kept.skips;
+    return kept;
+  };
+
+  const savePlan = () => {
+    const plan = planSnapshot();
+    if (plan) app.savePlan(plan);
+    onClose();
+  };
+
   // MARK: - The two ways out
 
   const actions = (
     <VStack alignment="leading" spacing={SL.Space.s1} style={{ alignSelf: "stretch", flexShrink: 0, paddingTop: SL.Space.s2 }}>
-      {editing ? (
+      {editingPlan ? (
+        <>
+          <SLPrimaryButton onPress={savePlan}>Save</SLPrimaryButton>
+          <SLQuietButton onPress={() => setConfirmsRemovePlan(true)}>
+            <span style={{ color: SL.Signal.loss }}>Remove</span>
+          </SLQuietButton>
+        </>
+      ) : planDate ? (
+        <SLPrimaryButton onPress={savePlan}>{weekly ? `Plan every ${weekday}` : `Plan for ${weekday}`}</SLPrimaryButton>
+      ) : editing ? (
         <>
           <SLPrimaryButton onPress={log}>Save</SLPrimaryButton>
           <SLQuietButton onPress={() => setConfirmsDelete(true)}>
@@ -518,7 +620,13 @@ export function ActivitySheet({
   const head = (
     <HStack alignment="firstTextBaseline" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
       <Text as="h2" size={28} weight={SL.Weight.semibold} color={SL.Ink.primary}>
-        {editing ? DayActivity.title(editing) : "Add to today"}
+        {editing
+          ? DayActivity.title(editing)
+          : (editingPlan ?? startedPlan)
+            ? ActivityPlan.title((editingPlan ?? startedPlan)!)
+            : planDate
+              ? `Add to ${weekday}`
+              : "Add to today"}
       </Text>
       <Spacer />
       <PressButton onPress={onClose} style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: SL.Space.hitMin }}>
@@ -552,14 +660,15 @@ export function ActivitySheet({
         <>
           <VStack alignment="leading" spacing={SL.Space.s5} style={{ flex: "1 1 0", minHeight: 0, alignSelf: "stretch", overflowY: "auto", overflowX: "hidden", paddingBottom: SL.Space.s4 }}>
             {head}
-            {!editing && (
+            {!editing && !editingPlan && !startedPlan && (
               <HStack spacing={SL.Space.s2}>
-                {DayActivity.kinds.map((option) => (
+                {(planDate ? (["cardio", "stretch"] as DayActivity_Kind[]) : DayActivity.kinds).map((option) => (
                   <SLChip key={option} title={ActivitySheet_kindTitle(option)} look={kind === option ? "selected" : "unselected"} action={() => pickKind(option)} />
                 ))}
               </HStack>
             )}
             {kind === "cardio" ? cardioSettings : kind === "stretch" ? stretchSettings : warmupMoves}
+            {planDate && repeatRow}
           </VStack>
           {actions}
         </>
@@ -579,6 +688,46 @@ export function ActivitySheet({
             },
           },
         ]}
+      />
+      <ConfirmationDialog
+        isPresented={confirmsRemovePlan}
+        onDismiss={() => setConfirmsRemovePlan(false)}
+        title={editingPlan ? (editingPlan.weekly ? `Take ${ActivityPlan.title(editingPlan).toLowerCase()} off` : `Take ${ActivityPlan.title(editingPlan).toLowerCase()} off ${weekday}?`) : undefined}
+        actions={
+          editingPlan && planDate
+            ? editingPlan.weekly
+              ? [
+                  {
+                    title: `Only ${ActivitySheet_dayAndDate(planDate)}`,
+                    role: "destructive",
+                    action: () => {
+                      app.savePlan(ActivityPlan.skipping(editingPlan, Schedule.dateKey(planDate)));
+                      onClose();
+                    },
+                  },
+                  {
+                    title: `Every ${weekday}`,
+                    role: "destructive",
+                    action: () => {
+                      app.removePlan(editingPlan.id);
+                      onClose();
+                    },
+                  },
+                  { title: "Cancel", role: "cancel" },
+                ]
+              : [
+                  {
+                    title: "Remove",
+                    role: "destructive",
+                    action: () => {
+                      app.removePlan(editingPlan.id);
+                      onClose();
+                    },
+                  },
+                  { title: "Cancel", role: "cancel" },
+                ]
+            : []
+        }
       />
     </VStack>
   );

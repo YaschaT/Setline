@@ -29,6 +29,8 @@ export interface DayActivity {
   link?: string;
   /** The moves of a warm-up, by name. */
   moves?: string[];
+  /** The plan it was started from (`ActivityPlan.id`), which it ticks off. */
+  planID?: string;
   /** When it was logged, seconds since 1970. */
   loggedAt: number;
 }
@@ -108,6 +110,7 @@ export const DayActivity = {
     if (a.zone !== undefined) activity.zone = a.zone;
     if (a.link !== undefined) activity.link = a.link;
     if (a.moves !== undefined) activity.moves = a.moves;
+    if (a.planID !== undefined) activity.planID = a.planID;
     return activity;
   },
 
@@ -181,6 +184,7 @@ export const DayActivity = {
     if (zone !== undefined) activity.zone = zone;
     if (typeof o.link === "string") activity.link = o.link;
     if (Array.isArray(o.moves)) activity.moves = o.moves.filter((m): m is string => typeof m === "string");
+    if (typeof o.planID === "string") activity.planID = o.planID;
     return activity;
   },
 };

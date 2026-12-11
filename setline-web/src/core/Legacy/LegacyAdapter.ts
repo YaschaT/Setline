@@ -3,6 +3,7 @@ import { ExerciseCatalog } from "../Catalog/ExerciseCatalogV1";
 import { ActiveSessionSnapshot } from "../Domain/ActiveSession";
 import { CustomWorkout } from "../Domain/CustomWorkout";
 import { DayActivity } from "../Domain/DayActivity";
+import { ActivityPlan } from "../Domain/ActivityPlan";
 import { Experience, PlateInventory } from "../Domain/Intake";
 import {
   BodyMetric,
@@ -522,6 +523,14 @@ export const LegacyAdapter = {
   dayActivities(a: { from: LegacyState }): DayActivity[] {
     const list = JSONValue.arrayValue(LegacyState.get(a.from, LegacyAdapter.dayActivitiesKey)) ?? [];
     return list.map((item) => DayActivity.decode(item)).filter((item): item is DayActivity => item !== undefined);
+  },
+
+  /** Cardio and stretching planned ahead, once or every week. */
+  activityPlansKey: "iosActivityPlans",
+
+  activityPlans(a: { from: LegacyState }): ActivityPlan[] {
+    const list = JSONValue.arrayValue(LegacyState.get(a.from, LegacyAdapter.activityPlansKey)) ?? [];
+    return list.map((item) => ActivityPlan.decode(item)).filter((item): item is ActivityPlan => item !== undefined);
   },
 
   /** Saved meals as stored, newest first; `undefined` when the account has never held any. */

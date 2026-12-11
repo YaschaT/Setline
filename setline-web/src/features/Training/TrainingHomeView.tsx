@@ -52,8 +52,9 @@ import { CustomWorkout, CustomWorkout_Item } from "../../core/Domain/CustomWorko
 import { WorkoutPreviewView } from "./WorkoutPreviewView";
 import { StripDay } from "./WeekStrip";
 import { SessionDetailView } from "../Progress/SessionDetailView";
-import { ActivitySheet, type ActivitySheet_Opening } from "./ActivitySheet";
-import { DayActivityCard } from "./DayActivityCard";
+import { ActivitySheet, ActivitySheet_openingID, type ActivitySheet_Opening } from "./ActivitySheet";
+import { DayActivityCard, activitySymbol, planSymbol } from "./DayActivityCard";
+import { ActivityPlan } from "../../core/Domain/ActivityPlan";
 import { DayActivity } from "../../core/Domain/DayActivity";
 
 /** What has played once since launch, so a tab switch does not replay it. */
@@ -90,7 +91,7 @@ const presentedID = (p: Presented): string => {
     case "editWorkout":
       return `edit-${p.value.id}`;
     case "activity":
-      return p.value.kind === "new" ? `activity-${p.value.value}` : `activity-${p.value.value.id}`;
+      return ActivitySheet_openingID(p.value);
     default:
       return p.kind;
   }
@@ -606,7 +607,18 @@ export function TrainingHomeView({
     );
   };
 
-  /** This week as seven marks: trained days filled, today ringed, rest days mint, days still to come dashed. A tap opens that day. */
+  /** Cardio or stretching a day holds, planned or done: the first one's symbol, and every one's name for screen readers. */
+  const extras = (day: AgendaDay): { symbol: string; names: string[]; done: boolean } | undefined => {
+    const logged = DayActivity.on(app.dayActivities, day.key).filter((a) => a.kind !== "warmup");
+    const open = app.plannedActivities(day.key).filter((p) => p.done === undefined).map((p) => p.plan);
+    const symbol = logged[0] ? activitySymbol(logged[0]) : open[0] ? planSymbol(open[0]) : undefined;
+    if (symbol === undefined) return undefined;
+    return { symbol, names: [...logged.map((a) => DayActivity.title(a)), ...open.map((p) => ActivityPlan.title(p))], done: open.length === 0 };
+  };
+  const weekExtras = thisWeek.map(extras);
+  const anyExtras = weekExtras.some((m) => m !== undefined);
+
+  /** This week as seven marks: trained days filled, today ringed, rest days mint, days still to come dashed. Under them, a small figure on the days with cardio or stretching. A tap opens that day. */
   const weekDots = (
     <HStack spacing={0} style={{ marginLeft: -SL.Space.s1, marginRight: -SL.Space.s1, alignSelf: "stretch" }}>
       {thisWeek.map((day, index) => (
@@ -615,7 +627,7 @@ export function TrainingHomeView({
           scale={0.82}
           bounces
           onPress={() => pick(day)}
-          aria-label={StripDay.spokenLabel(day)}
+          aria-label={[StripDay.spokenLabel(day), ...(weekExtras[index]?.names.map((n) => `plus ${n.toLowerCase()}`) ?? [])].join(", ")}
           style={{ flex: "1 1 0", minWidth: 0 }}
         >
           <div style={{ position: "relative" }}>
@@ -648,6 +660,11 @@ export function TrainingHomeView({
               >
                 {dayLabel(day)}
               </span>
+              {anyExtras && (
+                <span aria-hidden style={{ height: 12, display: "grid", placeItems: "center", opacity: weekExtras[index] ? 1 : 0 }}>
+                  <SFSymbol name={weekExtras[index]?.symbol ?? "figure.walk"} size={10} weight={600} color={weekExtras[index]?.done ? SL.Ink.secondary : SL.Ink.tertiary} />
+                </span>
+              )}
             </VStack>
           </div>
         </SLPress>
@@ -1407,6 +1424,7 @@ export function TrainingHomeView({
     return (
       <DayActivityCard
         activities={DayActivity.on(app.dayActivities, day.key)}
+        planned={app.plannedActivities(day.key)}
         warmupFor={AgendaDay.session(day) === undefined ? planned : undefined}
         onOpen={(opening) => setSheet({ kind: "activity", value: opening, workout: planned ?? app.todayDay })}
       />

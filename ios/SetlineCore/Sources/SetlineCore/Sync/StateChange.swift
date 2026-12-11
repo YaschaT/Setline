@@ -60,6 +60,9 @@ public struct StateChange: Codable, Hashable, Identifiable, Sendable {
         /// Cardio, stretching or a warm-up done on a day, added or changed by its id.
         case upsertDayActivity(JSONValue)
         case removeDayActivity(id: String)
+        /// Cardio or stretching planned on a day or every week, added or changed by its id.
+        case upsertActivityPlan(JSONValue)
+        case removeActivityPlan(id: String)
         /// One personal value kept with the account — the weight goal, the
         /// body profile — or `.null` to clear it. Only the keys in
         /// `LegacyAdapter.accountValueKeys` are written.
@@ -108,7 +111,7 @@ public struct StateChange: Codable, Hashable, Identifiable, Sendable {
         case id, createdAt, kind, session, snapshot, flag, replacement, exercise, exerciseID, targetID
         case scheduleKey, dayID, entry, metric, field, value, mode, sciencePlanID, experience, plates, barKg, deload
         case sessionID, corrections, isFavorite, removals, workout
-        case meal, accountKey, accountValue, activity
+        case meal, accountKey, accountValue, activity, activityPlan
     }
 
     private enum KindName: String, Codable {
@@ -121,6 +124,7 @@ public struct StateChange: Codable, Hashable, Identifiable, Sendable {
         case setProgram, setExperience, setEquipment, setDeload
         case upsertSavedMeal, removeSavedMeal, setAccountValue
         case upsertDayActivity, removeDayActivity
+        case upsertActivityPlan, removeActivityPlan
     }
 
     public init(from decoder: Decoder) throws {
@@ -205,6 +209,10 @@ public struct StateChange: Codable, Hashable, Identifiable, Sendable {
             kind = .upsertDayActivity(try container.decode(JSONValue.self, forKey: .activity))
         case .removeDayActivity:
             kind = .removeDayActivity(id: try container.decode(String.self, forKey: .targetID))
+        case .upsertActivityPlan:
+            kind = .upsertActivityPlan(try container.decode(JSONValue.self, forKey: .activityPlan))
+        case .removeActivityPlan:
+            kind = .removeActivityPlan(id: try container.decode(String.self, forKey: .targetID))
         case .setAccountValue:
             kind = .setAccountValue(
                 key: try container.decode(String.self, forKey: .accountKey),
@@ -308,6 +316,12 @@ public struct StateChange: Codable, Hashable, Identifiable, Sendable {
             try container.encode(activity, forKey: .activity)
         case .removeDayActivity(let id):
             try container.encode(KindName.removeDayActivity, forKey: .kind)
+            try container.encode(id, forKey: .targetID)
+        case .upsertActivityPlan(let plan):
+            try container.encode(KindName.upsertActivityPlan, forKey: .kind)
+            try container.encode(plan, forKey: .activityPlan)
+        case .removeActivityPlan(let id):
+            try container.encode(KindName.removeActivityPlan, forKey: .kind)
             try container.encode(id, forKey: .targetID)
         case .setAccountValue(let key, let value):
             try container.encode(KindName.setAccountValue, forKey: .kind)

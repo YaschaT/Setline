@@ -2,7 +2,8 @@ import SwiftUI
 import SetlineCore
 import UserNotifications
 
-/// Cardio, stretching or a warm-up: set it, run its timer, log it.
+/// Cardio, stretching or a warm-up: set it, run its timer, log it — or put
+/// it on a day ahead, once or every week.
 ///
 /// One sheet and one decision at a time: what it is, the two or three
 /// settings it has, then the timer. Everything starts from what you did the
@@ -11,6 +12,21 @@ struct ActivitySheet: View {
     enum Opening: Equatable {
         case new(DayActivity.Kind)
         case edit(DayActivity)
+        /// Today's planned one, started or logged from the card.
+        case planned(ActivityPlan)
+        /// Cardio or stretching put on a date ahead.
+        case plan(on: Date)
+        case editPlan(ActivityPlan, on: Date)
+
+        var id: String {
+            switch self {
+            case .new(let kind): return "activity-\(kind.rawValue)"
+            case .edit(let activity): return "activity-\(activity.id)"
+            case .planned(let plan): return "activity-planned-\(plan.id)"
+            case .plan(let date): return "activity-plan-\(Schedule.dateKey(date))"
+            case .editPlan(let plan, _): return "activity-editplan-\(plan.id)"
+            }
+        }
     }
 
     @Environment(AppState.self) private var app
@@ -30,6 +46,8 @@ struct ActivitySheet: View {
     @State private var level: Int
     @State private var zone: Int?
     @State private var link: String
+    @State private var weekly: Bool
+    @State private var confirmsRemovePlan = false
 
     @State private var startedAt: Date?
     @State private var pausedAt: Date?
@@ -43,6 +61,7 @@ struct ActivitySheet: View {
         self.onClose = onClose
         let base: DayActivity?
         let startKind: DayActivity.Kind
+        var weekly = true
         switch opening {
         case .edit(let activity):
             base = activity
@@ -50,7 +69,18 @@ struct ActivitySheet: View {
         case .new(let kind):
             startKind = kind
             base = history.last(kind)
+        case .planned(let plan):
+            base = plan.activity(on: plan.date)
+            startKind = plan.kind
+        case .plan:
+            startKind = .cardio
+            base = history.last(.cardio)
+        case .editPlan(let plan, _):
+            base = plan.activity(on: plan.date)
+            startKind = plan.kind
+            weekly = plan.weekly
         }
+        _weekly = State(initialValue: weekly)
         let machine = base?.machine ?? history.last(.cardio)?.machine ?? .inclineWalk
         let defaults = machine.defaults
         _kind = State(initialValue: startKind)
@@ -67,6 +97,27 @@ struct ActivitySheet: View {
         if case .edit(let activity) = opening { return activity }
         return nil
     }
+
+    /// The date being planned, in either planning mode.
+    private var planDate: Date? {
+        switch opening {
+        case .plan(let date), .editPlan(_, let date): return date
+        default: return nil
+        }
+    }
+
+    private var editingPlan: ActivityPlan? {
+        if case .editPlan(let plan, _) = opening { return plan }
+        return nil
+    }
+
+    private var startedPlan: ActivityPlan? {
+        if case .planned(let plan) = opening { return plan }
+        return nil
+    }
+
+    /// "Sunday"
+    private var weekday: String { planDate.map(WeekPlan.fullWeekday) ?? "" }
 
     private var warmup: GeneralWarmup {
         GeneralWarmup.make(exerciseIDs: workout?.exercises.map(\.exerciseID) ?? [])
@@ -88,12 +139,13 @@ struct ActivitySheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: SL.Space.s5) {
                         head
-                        if editing == nil { kindPicker }
+                        if editing == nil, editingPlan == nil, startedPlan == nil { kindPicker }
                         switch kind {
                         case .cardio: cardioSettings
                         case .stretch: stretchSettings
                         case .warmup: warmupMoves
                         }
+                        if planDate != nil { repeatRow }
                     }
                     .padding(.bottom, SL.Space.s4)
                 }
@@ -123,6 +175,26 @@ struct ActivitySheet: View {
                 onClose()
             }
         }
+        .confirmationDialog(removeTitle, isPresented: $confirmsRemovePlan, titleVisibility: .visible) {
+            if let plan = editingPlan, let date = planDate {
+                if plan.weekly {
+                    Button("Only \(Self.dayAndDate(date))", role: .destructive) {
+                        app.savePlan(plan.skipping(Schedule.dateKey(date)))
+                        onClose()
+                    }
+                    Button("Every \(weekday)", role: .destructive) {
+                        app.removePlan(id: plan.id)
+                        onClose()
+                    }
+                } else {
+                    Button("Remove", role: .destructive) {
+                        app.removePlan(id: plan.id)
+                        onClose()
+                    }
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
         .slRespondsToTextSize()
     }
 
@@ -139,7 +211,7 @@ struct ActivitySheet: View {
 
     private var head: some View {
         HStack(alignment: .firstTextBaseline) {
-            Text(editing?.title ?? "Add to today")
+            Text(headTitle)
                 .font(.sl(28, SL.Weight.semibold))
                 .foregroundStyle(SL.Ink.primary)
                 .accessibilityAddTraits(.isHeader)
@@ -155,9 +227,34 @@ struct ActivitySheet: View {
         }
     }
 
+    private var headTitle: String {
+        if let editing { return editing.title }
+        if let plan = editingPlan ?? startedPlan { return plan.title }
+        if planDate != nil { return "Add to \(weekday)" }
+        return "Add to today"
+    }
+
+    private var removeTitle: String {
+        guard let plan = editingPlan else { return "" }
+        return plan.weekly ? "Take \(plan.title.lowercased()) off" : "Take \(plan.title.lowercased()) off \(weekday)?"
+    }
+
+    /// "Sunday 20 Dec"
+    static func dayAndDate(_ date: Date) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US")
+        formatter.dateFormat = "EEEE d MMM"
+        return formatter.string(from: date)
+    }
+
+    /// A warm-up comes with the workout, so only cardio and stretching are planned.
+    private var kinds: [DayActivity.Kind] {
+        planDate == nil ? DayActivity.Kind.allCases : [.cardio, .stretch]
+    }
+
     private var kindPicker: some View {
         HStack(spacing: SL.Space.s2) {
-            ForEach(DayActivity.Kind.allCases, id: \.self) { option in
+            ForEach(kinds, id: \.self) { option in
                 SLChip(title: Self.kindTitle(option), look: kind == option ? .selected : .unselected) {
                     guard kind != option else { return }
                     kind = option
@@ -404,11 +501,70 @@ struct ActivitySheet: View {
         }
     }
 
+    // MARK: - Every week
+
+    private var repeatRow: some View {
+        Toggle(isOn: $weekly) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Every \(weekday)")
+                    .slBody(SL.Weight.medium)
+                    .foregroundStyle(SL.Ink.primary)
+                Text(weekly ? "Repeats each week. Change a single week from its day." : "Only on \(planDate.map(Self.dayAndDate) ?? weekday).")
+                    .slMeta()
+                    .foregroundStyle(SL.Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .tint(SL.Signal.action)
+        .padding(.horizontal, SL.Space.s4)
+        .padding(.vertical, SL.Space.s3)
+        .frame(minHeight: 56)
+        .slCard(radius: SL.Radius.lg)
+    }
+
+    /// What the sheet holds now, as a plan for its date.
+    private var planSnapshot: ActivityPlan? {
+        guard let date = planDate else { return nil }
+        let settings = machine.settings
+        let cardio = kind == .cardio
+        var plan = ActivityPlan(
+            date: Schedule.dateKey(date), weekly: weekly, kind: kind,
+            machine: cardio ? machine : nil, minutes: minutes,
+            incline: cardio && settings.contains(.incline) ? incline : nil,
+            speed: cardio && settings.contains(.speed) ? speed : nil,
+            level: cardio && settings.contains(.level) ? level : nil,
+            zone: cardio ? zone : nil,
+            link: kind == .stretch ? linkURL?.absoluteString : nil
+        )
+        if let existing = editingPlan {
+            plan.id = existing.id
+            plan.createdAt = existing.createdAt
+            // A weekly plan keeps the week it started and the weeks it skips.
+            plan.date = existing.weekly && weekly ? existing.date : Schedule.dateKey(date)
+            plan.skips = weekly ? existing.skips : nil
+        }
+        return plan
+    }
+
     // MARK: - The two ways out
 
     private var actions: some View {
         VStack(spacing: SL.Space.s1) {
-            if let editing {
+            if editingPlan != nil {
+                Button("Save") {
+                    if let plan = planSnapshot { app.savePlan(plan) }
+                    onClose()
+                }
+                .buttonStyle(SLPrimaryButtonStyle())
+                Button { confirmsRemovePlan = true } label: { Text("Remove").foregroundStyle(SL.Signal.loss) }
+                    .buttonStyle(SLQuietButtonStyle())
+            } else if planDate != nil {
+                Button(weekly ? "Plan every \(weekday)" : "Plan for \(weekday)") {
+                    if let plan = planSnapshot { app.savePlan(plan) }
+                    onClose()
+                }
+                .buttonStyle(SLPrimaryButtonStyle())
+            } else if let editing {
                 Button("Save") { log(from: editing) }
                     .buttonStyle(SLPrimaryButtonStyle())
                 Button { confirmsDelete = true } label: { Text("Delete").foregroundStyle(SL.Signal.loss) }
@@ -587,6 +743,7 @@ struct ActivitySheet: View {
                                    moves: warmup.moves.map(\.name))
         }
         activity.minutes = minutesDone
+        activity.planID = startedPlan?.id
         if let existing {
             activity.id = existing.id
             activity.date = existing.date

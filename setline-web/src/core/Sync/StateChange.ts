@@ -88,6 +88,9 @@ export type StateChange_Kind =
   /** Cardio, stretching or a warm-up done on a day, added or changed by its id. */
   | { kind: "upsertDayActivity"; value: JSONValue }
   | { kind: "removeDayActivity"; id: string }
+  /** Cardio or stretching planned on a day or every week, added or changed by its id. */
+  | { kind: "upsertActivityPlan"; value: JSONValue }
+  | { kind: "removeActivityPlan"; id: string }
   /**
    * One personal value kept with the account — the weight goal, the body profile — or `null` to clear it. Only the
    * keys in `LegacyAdapter.accountValueKeys` are written.
@@ -144,6 +147,8 @@ const KIND_NAMES = [
   "setAccountValue",
   "upsertDayActivity",
   "removeDayActivity",
+  "upsertActivityPlan",
+  "removeActivityPlan",
 ] as const;
 
 /** A `JSONValue` member: the key must be there; `null` is a value like any other. */
@@ -322,6 +327,12 @@ export const StateChange = {
       case "removeDayActivity":
         kind = { kind: "removeDayActivity", id: container.decode("targetID", decodeString) };
         break;
+      case "upsertActivityPlan":
+        kind = { kind: "upsertActivityPlan", value: decodeJSONValue(object, "activityPlan") };
+        break;
+      case "removeActivityPlan":
+        kind = { kind: "removeActivityPlan", id: container.decode("targetID", decodeString) };
+        break;
       case "setAccountValue":
         kind = { kind: "setAccountValue", key: container.decode("accountKey", decodeString), value: decodeJSONValueIfPresent(object, "accountValue") };
         break;
@@ -451,6 +462,14 @@ export const StateChange = {
         break;
       case "removeDayActivity":
         object["kind"] = "removeDayActivity";
+        object["targetID"] = kind.id;
+        break;
+      case "upsertActivityPlan":
+        object["kind"] = "upsertActivityPlan";
+        object["activityPlan"] = kind.value;
+        break;
+      case "removeActivityPlan":
+        object["kind"] = "removeActivityPlan";
         object["targetID"] = kind.id;
         break;
       case "setAccountValue":

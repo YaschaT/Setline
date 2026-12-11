@@ -22,6 +22,7 @@ import type { ActiveSessionSnapshot } from "../core/Domain/ActiveSession";
 import { ActiveSessionSnapshot as ActiveSessionSnapshotNS } from "../core/Domain/ActiveSession";
 import { CustomWorkout, CustomWorkout_Item } from "../core/Domain/CustomWorkout";
 import { DayActivity } from "../core/Domain/DayActivity";
+import { ActivityPlan, type ActivityPlan_OnDay } from "../core/Domain/ActivityPlan";
 import { PainFlag, PainRegion } from "../core/Domain/PainFlag";
 import type { LoadTag } from "../core/Domain/ExerciseAttributes";
 import { ProgramReplacement, CustomExercise as CustomExerciseNS, type CustomExercise } from "../core/Domain/Substitution";
@@ -131,6 +132,8 @@ export class AppState {
   customWorkouts: CustomWorkout[] = [];
   /** Cardio, stretching and warm-ups, newest first. */
   dayActivities: DayActivity[] = [];
+  /** Cardio and stretching planned ahead, once or every week. */
+  activityPlans: ActivityPlan[] = [];
   nutritionEntries: NutritionEntry[] = [];
   targets: NutritionTargets | undefined;
   plateInventory: PlateInventory = PlateInventory.default;
@@ -669,6 +672,9 @@ export class AppState {
     this.programReplacements = LegacyAdapter.programReplacements({ from: next });
     this.customExercises = LegacyAdapter.customExercises({ from: next });
     this.customWorkouts = LegacyAdapter.customWorkouts({ from: next });
+    if (changed(LegacyAdapter.activityPlansKey)) {
+      this.activityPlans = LegacyAdapter.activityPlans({ from: next });
+    }
     if (changed(LegacyAdapter.dayActivitiesKey)) {
       this.dayActivities = LegacyAdapter.dayActivities({ from: next });
     }
@@ -1148,6 +1154,20 @@ export class AppState {
 
   removeActivity(id: string): void {
     void this.commit([StateChange.make({ kind: "removeDayActivity", id })]);
+  }
+
+  /** Kept with the account (`iosActivityPlans`). */
+  savePlan(plan: ActivityPlan): void {
+    void this.commit([StateChange.make({ kind: "upsertActivityPlan", value: JSON.parse(JSON.stringify(plan)) as JSONValue })]);
+  }
+
+  removePlan(id: string): void {
+    void this.commit([StateChange.make({ kind: "removeActivityPlan", id })]);
+  }
+
+  /** A date's plans, each with what was logged for it. */
+  plannedActivities(dateKey: string): ActivityPlan_OnDay[] {
+    return ActivityPlan.onDay(dateKey, this.activityPlans, this.dayActivities);
   }
 
   // MARK: - Saved meals

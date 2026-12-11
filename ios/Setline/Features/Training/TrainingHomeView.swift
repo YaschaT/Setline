@@ -93,8 +93,7 @@ struct TrainingHomeView: View {
             case .newWorkout: return "newWorkout"
             case .editWorkout(let workout): return "edit-\(workout.id)"
             case .freestyle: return "freestyle"
-            case .activity(.new(let kind), _): return "activity-\(kind.rawValue)"
-            case .activity(.edit(let activity), _): return "activity-\(activity.id)"
+            case .activity(let opening, _): return opening.id
             }
         }
     }
@@ -1158,11 +1157,25 @@ struct TrainingHomeView: View {
         .accessibilityHint("Change it, or make your own plan")
     }
 
+    /// Cardio or stretching a day holds, planned or done: the first one's
+    /// symbol, and every one's name for VoiceOver.
+    private func extras(_ day: AgendaDay) -> (symbol: String, names: [String], done: Bool)? {
+        let planned = app.plannedActivities(on: day.key)
+        let logged = app.dayActivities.on(day.key).filter { $0.kind != .warmup }
+        let open = planned.filter { $0.done == nil }.map(\.plan)
+        guard let first = logged.first?.symbol ?? open.first?.symbol else { return nil }
+        return (first, logged.map(\.title) + open.map(\.title), open.isEmpty)
+    }
+
     /// This week as seven marks: trained days filled, today ringed, rest
-    /// days mint, days still to come dashed. A tap opens that day.
+    /// days mint, days still to come dashed. Under them, a small figure on
+    /// the days with cardio or stretching. A tap opens that day.
     private var weekDots: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(days(containing: Date()).enumerated()), id: \.element.id) { index, day in
+        let week = days(containing: Date())
+        let marks = week.map(extras)
+        let anyExtras = marks.contains { $0 != nil }
+        return HStack(spacing: 0) {
+            ForEach(Array(week.enumerated()), id: \.element.id) { index, day in
                 Button { pick(day) } label: {
                     VStack(spacing: 6) {
                         Text(String(day.weekday.prefix(1)))
@@ -1180,6 +1193,14 @@ struct TrainingHomeView: View {
                             .lineLimit(1)
                             .truncationMode(.tail)
                             .padding(.horizontal, 1)
+                        if anyExtras {
+                            Image(systemName: marks[index]?.symbol ?? "circle")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(marks[index]?.done == true ? SL.Ink.secondary : SL.Ink.tertiary)
+                                .frame(height: 12)
+                                .opacity(marks[index] == nil ? 0 : 1)
+                                .accessibilityHidden(true)
+                        }
                     }
                     .padding(.vertical, SL.Space.s1)
                     .frame(maxWidth: .infinity, minHeight: SL.Space.hitMin)
@@ -1191,7 +1212,7 @@ struct TrainingHomeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SLPressStyle(scale: 0.82, bounces: true))
-                .accessibilityLabel(StripDay.spokenLabel(day))
+                .accessibilityLabel(([StripDay.spokenLabel(day)] + (marks[index]?.names.map { "plus \($0.lowercased())" } ?? [])).joined(separator: ", "))
                 .accessibilityAddTraits(isPicked(day) ? .isSelected : [])
                 .accessibilityHint("Opens this day")
             }
@@ -1769,6 +1790,7 @@ struct TrainingHomeView: View {
         let ahead = today.session == nil ? today.plannedDay : nil
         return DayActivityCard(
             activities: app.dayActivities.on(today.key),
+            planned: app.plannedActivities(on: today.key),
             warmupFor: ahead,
             onOpen: { opening in sheet = .activity(opening, today.plannedDay ?? app.todayDay) }
         )
