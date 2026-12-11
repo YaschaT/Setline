@@ -2,6 +2,7 @@ import { PlanCatalog } from "../Catalog/PlanCatalog";
 import { ExerciseCatalog } from "../Catalog/ExerciseCatalogV1";
 import { ActiveSessionSnapshot } from "../Domain/ActiveSession";
 import { CustomWorkout } from "../Domain/CustomWorkout";
+import { DayActivity } from "../Domain/DayActivity";
 import { Experience, PlateInventory } from "../Domain/Intake";
 import {
   BodyMetric,
@@ -514,6 +515,14 @@ export const LegacyAdapter = {
   bodyProfileKey: "iosBodyProfile",
   /** The personal values `setAccountValue` may write; anything else is ignored. */
   accountValueKeys: new Set(["iosWeightGoal", "iosBodyProfile"]),
+
+  /** Cardio, stretching and warm-ups, newest first. */
+  dayActivitiesKey: "iosDayActivities",
+
+  dayActivities(a: { from: LegacyState }): DayActivity[] {
+    const list = JSONValue.arrayValue(LegacyState.get(a.from, LegacyAdapter.dayActivitiesKey)) ?? [];
+    return list.map((item) => DayActivity.decode(item)).filter((item): item is DayActivity => item !== undefined);
+  },
 
   /** Saved meals as stored, newest first; `undefined` when the account has never held any. */
   savedMeals(a: { from: LegacyState }): JSONValue[] | undefined {

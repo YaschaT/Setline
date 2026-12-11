@@ -21,6 +21,7 @@ import { Deload, SessionPrescription } from "../core/Engine/Fatigue";
 import type { ActiveSessionSnapshot } from "../core/Domain/ActiveSession";
 import { ActiveSessionSnapshot as ActiveSessionSnapshotNS } from "../core/Domain/ActiveSession";
 import { CustomWorkout, CustomWorkout_Item } from "../core/Domain/CustomWorkout";
+import { DayActivity } from "../core/Domain/DayActivity";
 import { PainFlag, PainRegion } from "../core/Domain/PainFlag";
 import type { LoadTag } from "../core/Domain/ExerciseAttributes";
 import { ProgramReplacement, CustomExercise as CustomExerciseNS, type CustomExercise } from "../core/Domain/Substitution";
@@ -128,6 +129,8 @@ export class AppState {
   programReplacements: ProgramReplacement[] = [];
   customExercises: CustomExercise[] = [];
   customWorkouts: CustomWorkout[] = [];
+  /** Cardio, stretching and warm-ups, newest first. */
+  dayActivities: DayActivity[] = [];
   nutritionEntries: NutritionEntry[] = [];
   targets: NutritionTargets | undefined;
   plateInventory: PlateInventory = PlateInventory.default;
@@ -666,6 +669,9 @@ export class AppState {
     this.programReplacements = LegacyAdapter.programReplacements({ from: next });
     this.customExercises = LegacyAdapter.customExercises({ from: next });
     this.customWorkouts = LegacyAdapter.customWorkouts({ from: next });
+    if (changed(LegacyAdapter.dayActivitiesKey)) {
+      this.dayActivities = LegacyAdapter.dayActivities({ from: next });
+    }
     if (changed("nutritionEntries")) {
       this.nutritionEntries = LegacyAdapter.nutritionEntries({ from: next });
     }
@@ -1131,6 +1137,17 @@ export class AppState {
     UserDefaults.set(this.favoritesKey, list.map((f) => FavoriteFood.encode(f)));
     this.foodFavoritesRevision += 1;
     this.changed();
+  }
+
+  // MARK: - Cardio, stretching, warm-ups
+
+  /** Kept with the account (`iosDayActivities`), so the phone and the web show the same day. */
+  saveActivity(activity: DayActivity): void {
+    void this.commit([StateChange.make({ kind: "upsertDayActivity", value: JSON.parse(JSON.stringify(activity)) as JSONValue })]);
+  }
+
+  removeActivity(id: string): void {
+    void this.commit([StateChange.make({ kind: "removeDayActivity", id })]);
   }
 
   // MARK: - Saved meals

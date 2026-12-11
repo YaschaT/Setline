@@ -85,6 +85,9 @@ export type StateChange_Kind =
   /** A meal of your own with its ingredients, added or changed by its id. */
   | { kind: "upsertSavedMeal"; value: JSONValue }
   | { kind: "removeSavedMeal"; id: string }
+  /** Cardio, stretching or a warm-up done on a day, added or changed by its id. */
+  | { kind: "upsertDayActivity"; value: JSONValue }
+  | { kind: "removeDayActivity"; id: string }
   /**
    * One personal value kept with the account — the weight goal, the body profile — or `null` to clear it. Only the
    * keys in `LegacyAdapter.accountValueKeys` are written.
@@ -139,6 +142,8 @@ const KIND_NAMES = [
   "upsertSavedMeal",
   "removeSavedMeal",
   "setAccountValue",
+  "upsertDayActivity",
+  "removeDayActivity",
 ] as const;
 
 /** A `JSONValue` member: the key must be there; `null` is a value like any other. */
@@ -311,6 +316,12 @@ export const StateChange = {
       case "removeSavedMeal":
         kind = { kind: "removeSavedMeal", id: container.decode("targetID", decodeString) };
         break;
+      case "upsertDayActivity":
+        kind = { kind: "upsertDayActivity", value: decodeJSONValue(object, "activity") };
+        break;
+      case "removeDayActivity":
+        kind = { kind: "removeDayActivity", id: container.decode("targetID", decodeString) };
+        break;
       case "setAccountValue":
         kind = { kind: "setAccountValue", key: container.decode("accountKey", decodeString), value: decodeJSONValueIfPresent(object, "accountValue") };
         break;
@@ -432,6 +443,14 @@ export const StateChange = {
         break;
       case "removeSavedMeal":
         object["kind"] = "removeSavedMeal";
+        object["targetID"] = kind.id;
+        break;
+      case "upsertDayActivity":
+        object["kind"] = "upsertDayActivity";
+        object["activity"] = kind.value;
+        break;
+      case "removeDayActivity":
+        object["kind"] = "removeDayActivity";
         object["targetID"] = kind.id;
         break;
       case "setAccountValue":

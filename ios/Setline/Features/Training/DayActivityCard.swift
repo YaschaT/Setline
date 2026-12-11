@@ -1,0 +1,99 @@
+import SwiftUI
+import SetlineCore
+
+/// Under today's workout: what else today held — an incline walk, a
+/// stretch — one line each, and the way to add one. Before a workout it
+/// also offers that workout's warm-up. Neutral throughout: the lime stays
+/// with Start training.
+struct DayActivityCard: View {
+    let activities: [DayActivity]
+    /// The workout still ahead today, whose warm-up is offered.
+    let warmupFor: WorkoutDay?
+    let onOpen: (ActivitySheet.Opening) -> Void
+
+    private var offersWarmup: Bool {
+        warmupFor != nil && !activities.contains { $0.kind == .warmup }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: SL.Space.s2) {
+            if !activities.isEmpty {
+                HStack(alignment: .firstTextBaseline) {
+                    SLOverline(text: "Also today")
+                        .accessibilityAddTraits(.isHeader)
+                    Spacer()
+                    Text("\(activities.reduce(0) { $0 + $1.minutes }) min")
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                }
+                .padding(.horizontal, SL.Space.s1)
+            }
+            VStack(spacing: 0) {
+                ForEach(Array(activities.enumerated()), id: \.element.id) { index, activity in
+                    if index > 0 { SLHairline() }
+                    row(symbol: activity.symbol, title: activity.title, detail: activity.summary, chevron: true) {
+                        onOpen(.edit(activity))
+                    }
+                    .accessibilityHint("Change or delete it")
+                }
+                if offersWarmup, let workout = warmupFor {
+                    if !activities.isEmpty { SLHairline() }
+                    let warmup = GeneralWarmup.make(exerciseIDs: workout.exercises.map(\.exerciseID))
+                    row(symbol: "flame", title: "Warm-up for \(workout.short)",
+                        detail: "about \(warmup.minutes) min · \(warmup.moves.contains(where: \.band) ? "bands and mobility" : "mobility")",
+                        chevron: true) {
+                        onOpen(.new(.warmup))
+                    }
+                    .accessibilityHint("Shows the moves, with a timer")
+                }
+                if !activities.isEmpty || offersWarmup { SLHairline() }
+                row(symbol: "plus", title: "Cardio or stretching", detail: nil, chevron: false) {
+                    onOpen(.new(.cardio))
+                }
+                .accessibilityHint("Incline walk, bike, stretching, with a timer")
+            }
+            .clipShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
+            .slCard()
+        }
+    }
+
+    private func row(symbol: String, title: String, detail: String?, chevron: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: symbol)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                    .frame(width: 36, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
+                            .fill(SL.Surface.raised2)
+                    )
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let detail {
+                        Text(detail)
+                            .slMeta()
+                            .slNumerals()
+                            .foregroundStyle(SL.Ink.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Spacer(minLength: SL.Space.s2)
+                if chevron {
+                    SLGlyph(name: .chevronRight, size: 13).foregroundStyle(SL.Ink.tertiary)
+                }
+            }
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.vertical, SL.Space.s3)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLRowButtonStyle())
+        .accessibilityElement(children: .combine)
+    }
+}

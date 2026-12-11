@@ -74,6 +74,8 @@ struct TrainingHomeView: View {
         case newWorkout
         case editWorkout(CustomWorkout)
         case freestyle
+        /// Cardio, stretching or a warm-up, with today's workout for the warm-up.
+        case activity(ActivitySheet.Opening, WorkoutDay?)
 
         var id: String {
             switch self {
@@ -91,6 +93,8 @@ struct TrainingHomeView: View {
             case .newWorkout: return "newWorkout"
             case .editWorkout(let workout): return "edit-\(workout.id)"
             case .freestyle: return "freestyle"
+            case .activity(.new(let kind), _): return "activity-\(kind.rawValue)"
+            case .activity(.edit(let activity), _): return "activity-\(activity.id)"
             }
         }
     }
@@ -138,6 +142,7 @@ struct TrainingHomeView: View {
                         AnyView(VStack(alignment: .leading, spacing: Self.insideTopic) {
                             todayCard(today)
                             if let status = recoveryStatus { recoverySection(status) }
+                            activityCard(today)
                         })
                         AnyView(weekCard(today))
                         AnyView(workoutsShelf)
@@ -229,6 +234,8 @@ struct TrainingHomeView: View {
                         alternatives: { _ in [] }
                     )
                 )
+            case .activity(let opening, let workout):
+                ActivitySheet(opening: opening, workout: workout, history: app.dayActivities, onClose: { sheet = nil })
             case .editWorkout(let workout):
                 CustomWorkoutBuilder(workout: workout, onSave: { saved, start in
                     sheet = nil
@@ -267,6 +274,10 @@ struct TrainingHomeView: View {
             try? await Task.sleep(for: .milliseconds(600))
             if arguments.contains("-SetlineChooser") {
                 sheet = .chooser
+            } else if arguments.contains("-SetlineActivity") {
+                sheet = .activity(.new(.cardio), app.todayDay)
+            } else if arguments.contains("-SetlineWarmup") {
+                sheet = .activity(.new(.warmup), app.todayDay)
             } else if arguments.contains("-SetlineAgenda") {
                 sheet = .agenda
             } else if arguments.contains("-SetlinePreview"),
@@ -1749,6 +1760,19 @@ struct TrainingHomeView: View {
         }
     }
 
+
+    // MARK: - Also today
+
+    /// Cardio, stretching and warm-ups done today, and the way to add one.
+    /// The warm-up is offered while today's workout is still ahead.
+    private func activityCard(_ today: AgendaDay) -> some View {
+        let ahead = today.session == nil ? today.plannedDay : nil
+        return DayActivityCard(
+            activities: app.dayActivities.on(today.key),
+            warmupFor: ahead,
+            onOpen: { opening in sheet = .activity(opening, today.plannedDay ?? app.todayDay) }
+        )
+    }
 
     // MARK: - Herstel
 

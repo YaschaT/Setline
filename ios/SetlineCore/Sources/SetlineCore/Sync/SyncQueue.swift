@@ -114,6 +114,11 @@ public enum SyncQueue {
                     rows.append(Row(title: "Saved meals", detail: "Added or changed"))
                 }
 
+            case .upsertDayActivity, .removeDayActivity:
+                if !rows.contains(where: { $0.title == "Cardio and stretching" }) {
+                    rows.append(Row(title: "Cardio and stretching", detail: "Added or changed"))
+                }
+
             case .setActiveSession, .hideWarmup, .setFavoriteExercise, .setAccountValue:
                 continue
             }

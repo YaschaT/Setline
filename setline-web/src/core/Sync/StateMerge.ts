@@ -315,6 +315,25 @@ export const StateMerge = {
         break;
       }
 
+      case "upsertDayActivity": {
+        // Added at the top, or written again in place by its id.
+        const id = JSONValue.stringValue(JSONValue.get(kind.value, "id"));
+        if (id === undefined) break;
+        const list = [...(JSONValue.arrayValue(raw[LegacyAdapter.dayActivitiesKey]) ?? [])];
+        const index = list.findIndex((item) => JSONValue.stringValue(JSONValue.get(item, "id")) === id);
+        if (index !== -1) list[index] = kind.value;
+        else list.unshift(kind.value);
+        raw[LegacyAdapter.dayActivitiesKey] = list;
+        break;
+      }
+
+      case "removeDayActivity": {
+        const list = JSONValue.arrayValue(raw[LegacyAdapter.dayActivitiesKey]);
+        if (list === undefined) break;
+        raw[LegacyAdapter.dayActivitiesKey] = list.filter((item) => JSONValue.stringValue(JSONValue.get(item, "id")) !== kind.id);
+        break;
+      }
+
       case "setAccountValue":
         // The last one written wins; `null` clears it explicitly.
         if (!LegacyAdapter.accountValueKeys.has(kind.key)) break;

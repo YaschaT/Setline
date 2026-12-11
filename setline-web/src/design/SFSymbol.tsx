@@ -3,7 +3,7 @@
 import type { CSSProperties } from "react";
 import { SL } from "./tokens";
 import {
-  Activity, ArrowDown, ArrowUp, ArrowUpRight, BadgeCheck, Bell, BellRing, Camera, ChartColumn, ChartScatter, Check,
+  Activity, ArrowDown, Bike, ArrowUp, ArrowUpRight, BadgeCheck, Bell, BellRing, Camera, ChartColumn, ChartScatter, Check,
   ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ChevronsUpDown, CircleCheck, CircleEqual, CirclePlus, CircleUser, CircleX,
   CloudUpload, CornerDownRight, Maximize2, Minimize2, History, Dumbbell, Ellipsis, Eye, EyeOff, Flame, Footprints, Gauge, Globe, Grid2x2, Hand,
   HeartPulse, House, Image, Images, Info, ListMusic, Lock, LocateFixed, MapPin, Medal, MessageCircle,
@@ -79,6 +79,11 @@ const MAP: Record<string, LucideIcon> = {
   "figure.strengthtraining.functional": Dumbbell,
   "figure.strengthtraining.traditional": Dumbbell,
   "figure.walk": Footprints,
+  "figure.run": Activity,
+  "figure.indoor.cycle": Bike,
+  "figure.stair.stepper": Mountain,
+  "figure.elliptical": Activity,
+  "figure.cooldown": PersonStanding,
   flame: Flame,
   "flame.fill": Flame,
   "fork.knife": Utensils,

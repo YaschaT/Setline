@@ -52,6 +52,9 @@ import { CustomWorkout, CustomWorkout_Item } from "../../core/Domain/CustomWorko
 import { WorkoutPreviewView } from "./WorkoutPreviewView";
 import { StripDay } from "./WeekStrip";
 import { SessionDetailView } from "../Progress/SessionDetailView";
+import { ActivitySheet, type ActivitySheet_Opening } from "./ActivitySheet";
+import { DayActivityCard } from "./DayActivityCard";
+import { DayActivity } from "../../core/Domain/DayActivity";
 
 /** What has played once since launch, so a tab switch does not replay it. */
 export const TrainingIntro = { played: false };
@@ -72,7 +75,9 @@ type Presented =
   | { kind: "followPlan" }
   | { kind: "newWorkout" }
   | { kind: "editWorkout"; value: CustomWorkout }
-  | { kind: "freestyle" };
+  | { kind: "freestyle" }
+  /** Cardio, stretching or a warm-up, with today's workout for the warm-up. */
+  | { kind: "activity"; value: ActivitySheet_Opening; workout: WorkoutDay | undefined };
 
 const presentedID = (p: Presented): string => {
   switch (p.kind) {
@@ -84,6 +89,8 @@ const presentedID = (p: Presented): string => {
       return `plan-${Schedule.dateKey(p.value)}`;
     case "editWorkout":
       return `edit-${p.value.id}`;
+    case "activity":
+      return p.value.kind === "new" ? `activity-${p.value.value}` : `activity-${p.value.value.id}`;
     default:
       return p.kind;
   }
@@ -135,6 +142,8 @@ export function TrainingHomeView({
   /** The date the screen is on. `undefined` is today, which is where every visit starts. */
   const [selectedDate, setSelectedDate] = useState<Date | undefined>(undefined);
   const [sheet, setSheet] = useState<Presented | undefined>(undefined);
+  /** The activity timer runs: the sheet stays open until it is finished or stopped. */
+  const [activityRunning, setActivityRunning] = useState(false);
   const [openedSession, setOpenedSession] = useState<string | undefined>(undefined);
   /** The recovery proposal was waved away on this visit; the card says so. */
   const [ignoredProposal, setIgnoredProposal] = useState(false);
@@ -1390,6 +1399,20 @@ export function TrainingHomeView({
     return app.proposesDeload ? "open" : undefined;
   })();
 
+  // MARK: - Also today
+
+  /** Cardio, stretching and warm-ups done today, and the way to add one. The warm-up is offered while today's workout is still ahead. */
+  const activityCard = (day: AgendaDay) => {
+    const planned = AgendaDay.plannedDay(day);
+    return (
+      <DayActivityCard
+        activities={DayActivity.on(app.dayActivities, day.key)}
+        warmupFor={AgendaDay.session(day) === undefined ? planned : undefined}
+        onOpen={(opening) => setSheet({ kind: "activity", value: opening, workout: planned ?? app.todayDay })}
+      />
+    );
+  };
+
   const recoverySection = (status: DeloadCard_Status) => (
     <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
       {/* Headed like the page's other sections, the moon kept beside it. */}
@@ -1567,6 +1590,16 @@ export function TrainingHomeView({
             onClose={() => setSheet(undefined)}
           />
         );
+      case "activity":
+        return (
+          <ActivitySheet
+            opening={presented.value}
+            workout={presented.workout}
+            history={app.dayActivities}
+            onClose={() => setSheet(undefined)}
+            onRunning={setActivityRunning}
+          />
+        );
       case "freestyle": {
         // The first machine you walk up to; the rest are added in the
         // session. Today's plan, if it has one, is at the top.
@@ -1652,6 +1685,7 @@ export function TrainingHomeView({
                 <VStack alignment="leading" spacing={insideTopic} style={{ alignSelf: "stretch" }}>
                   {todayCard(today)}
                   {recoveryStatus !== undefined && recoverySection(recoveryStatus)}
+                  {activityCard(today)}
                 </VStack>
                 {weekCard(today)}
                 {workoutsShelf()}
@@ -1663,7 +1697,7 @@ export function TrainingHomeView({
         </ScrollView>
       </SLTabHeaderPinned>
 
-      <Sheet isPresented={sheet !== undefined} onDismiss={() => setSheet(undefined)}>
+      <Sheet isPresented={sheet !== undefined} onDismiss={() => setSheet(undefined)} interactiveDismissDisabled={activityRunning}>
         {shownSheet !== undefined && (
           <div key={presentedID(shownSheet)} style={{ flex: "1 1 0", minHeight: 0, display: "flex", flexDirection: "column" }}>
             {renderSheet(shownSheet)}

@@ -79,6 +79,8 @@ final class AppState {
     private(set) var customExercises: [CustomExercise] = []
     /// Workouts the lifter put together, started like any plan day.
     private(set) var customWorkouts: [CustomWorkout] = []
+    /// Cardio, stretching and warm-ups, newest first.
+    private(set) var dayActivities: [DayActivity] = []
 
     private(set) var nutritionEntries: [NutritionEntry] = []
     private(set) var targets: NutritionTargets?
@@ -527,6 +529,9 @@ final class AppState {
         programReplacements = LegacyAdapter.programReplacements(from: next)
         customExercises = LegacyAdapter.customExercises(from: next)
         customWorkouts = LegacyAdapter.customWorkouts(from: next)
+        if changed(LegacyAdapter.dayActivitiesKey) {
+            dayActivities = LegacyAdapter.dayActivities(from: next)
+        }
         if changed("nutritionEntries") {
             nutritionEntries = LegacyAdapter.nutritionEntries(from: next)
         }
@@ -1051,6 +1056,19 @@ final class AppState {
         }
         UserDefaults.standard.set(try? JSONEncoder().encode(list), forKey: favoritesKey)
         foodFavoritesRevision += 1
+    }
+
+    // MARK: - Cardio, stretching, warm-ups
+
+    /// Kept with the account (`iosDayActivities`), so the phone and the web
+    /// show the same day.
+    func saveActivity(_ activity: DayActivity) {
+        guard let value = LegacyAdapter.jsonValue(activity) else { return }
+        Task { await commit([StateChange(.upsertDayActivity(value))]) }
+    }
+
+    func removeActivity(id: String) {
+        Task { await commit([StateChange(.removeDayActivity(id: id))]) }
     }
 
     // MARK: - Saved meals

@@ -376,6 +376,13 @@ public enum LegacyAdapter {
     /// The personal values `setAccountValue` may write; anything else is ignored.
     public static let accountValueKeys: Set<String> = [weightGoalKey, bodyProfileKey]
 
+    /// Cardio, stretching and warm-ups, newest first.
+    public static let dayActivitiesKey = "iosDayActivities"
+
+    public static func dayActivities(from state: LegacyState) -> [DayActivity] {
+        (state[dayActivitiesKey]?.arrayValue ?? []).compactMap { decodeValue($0) }
+    }
+
     /// Saved meals as stored, newest first; `nil` when the account has never held any.
     public static func savedMeals(from state: LegacyState) -> [JSONValue]? {
         state[savedMealsKey]?.arrayValue

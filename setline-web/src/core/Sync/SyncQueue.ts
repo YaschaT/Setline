@@ -155,6 +155,13 @@ export const SyncQueue = {
           }
           break;
 
+        case "upsertDayActivity":
+        case "removeDayActivity":
+          if (!rows.some((row) => row.title === "Cardio and stretching")) {
+            rows.push(SyncQueue_Row.make({ title: "Cardio and stretching", detail: "Added or changed" }));
+          }
+          break;
+
         case "setActiveSession":
         case "hideWarmup":
         case "setFavoriteExercise":

@@ -108,6 +108,21 @@ public enum StateMerge {
             guard let list = raw[LegacyAdapter.savedMealsKey]?.arrayValue else { break }
             raw[LegacyAdapter.savedMealsKey] = .array(list.filter { $0["id"]?.stringValue != id })
 
+        case .upsertDayActivity(let activity):
+            // Added at the top, or written again in place by its id.
+            guard let id = activity["id"]?.stringValue else { break }
+            var list = raw[LegacyAdapter.dayActivitiesKey]?.arrayValue ?? []
+            if let index = list.firstIndex(where: { $0["id"]?.stringValue == id }) {
+                list[index] = activity
+            } else {
+                list.insert(activity, at: 0)
+            }
+            raw[LegacyAdapter.dayActivitiesKey] = .array(list)
+
+        case .removeDayActivity(let id):
+            guard let list = raw[LegacyAdapter.dayActivitiesKey]?.arrayValue else { break }
+            raw[LegacyAdapter.dayActivitiesKey] = .array(list.filter { $0["id"]?.stringValue != id })
+
         case .setAccountValue(let key, let value):
             // The last one written wins; `.null` clears it explicitly.
             guard LegacyAdapter.accountValueKeys.contains(key) else { break }
