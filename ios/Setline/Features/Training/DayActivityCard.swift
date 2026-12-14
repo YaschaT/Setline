@@ -2,7 +2,7 @@ import SwiftUI
 import SetlineCore
 
 /// Under today's workout: what else today held — an incline walk, a
-/// stretch — one line each, and the way to add one. What was planned for
+/// stretch — one line each, and Cardio and Stretching to add one. What was planned for
 /// today and isn't done yet comes first, ready to start. Before a workout
 /// it also offers that workout's warm-up. Neutral throughout: the lime
 /// stays with Start training.
@@ -69,10 +69,7 @@ struct DayActivityCard: View {
                     .accessibilityHint("Shows the moves, with a timer")
                 }
                 if !activities.isEmpty || !toDo.isEmpty || offersWarmup { SLHairline() }
-                row(symbol: "plus", title: "Cardio or stretching", detail: nil, chevron: false) {
-                    onOpen(.new(.cardio))
-                }
-                .accessibilityHint("Incline walk, bike, stretching, with a timer")
+                ActivityKindPair { onOpen(.new($0)) }
             }
             .clipShape(RoundedRectangle(cornerRadius: SL.Radius.xl, style: .continuous))
             .slCard()
@@ -116,5 +113,63 @@ struct DayActivityCard: View {
         }
         .buttonStyle(SLRowButtonStyle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// Cardio and Stretching side by side, each by its own name: the two kinds
+/// a day can hold besides lifting, in place of one "add" row.
+struct ActivityKindPair: View {
+    var iconSize: CGFloat = 36
+    let onPick: (DayActivity.Kind) -> Void
+
+    static func symbol(_ kind: DayActivity.Kind) -> String {
+        kind == .stretch ? "figure.cooldown" : "figure.walk"
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                half(.cardio)
+                Rectangle().fill(SL.Surface.hairline).frame(width: 1).padding(.vertical, SL.Space.s3)
+                half(.stretch)
+            }
+            VStack(spacing: 0) {
+                half(.cardio)
+                SLHairline()
+                half(.stretch)
+            }
+        }
+    }
+
+    private func half(_ kind: DayActivity.Kind) -> some View {
+        Button { onPick(kind) } label: {
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: Self.symbol(kind))
+                    .font(.system(size: iconSize * 0.42, weight: .semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                    .frame(width: iconSize, height: iconSize)
+                    .background(
+                        RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous)
+                            .fill(SL.Surface.raised2)
+                    )
+                    .accessibilityHidden(true)
+                Text(ActivitySheet.kindTitle(kind))
+                    .slBody(SL.Weight.semibold)
+                    .foregroundStyle(SL.Ink.primary)
+                    .fixedSize()
+                Spacer(minLength: SL.Space.s1)
+                Image(systemName: "plus")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.vertical, SL.Space.s3)
+            .frame(maxWidth: .infinity, minHeight: 60, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLRowButtonStyle())
+        .accessibilityLabel("Add \(kind == .stretch ? "stretching" : "cardio")")
+        .accessibilityHint(kind == .stretch ? "Minutes and a video to follow, with a timer" : "Incline walk, bike, run and more, with a timer")
     }
 }

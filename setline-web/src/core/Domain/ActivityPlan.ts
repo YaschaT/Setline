@@ -34,6 +34,65 @@ export interface ActivityPlan_OnDay {
   done: DayActivity | undefined;
 }
 
+/**
+ * What a date holds besides lifting: the cardio and stretching logged on it and, from today on, what is still
+ * planned. A warm-up belongs to its workout, so it doesn't count. On a day without a workout this is what the day
+ * is: a cardio day, a stretching day.
+ */
+export interface ActivityPlan_DayExtras {
+  logged: DayActivity[];
+  open: ActivityPlan[];
+}
+
+export const DayExtras = {
+  /** Cardio when there is any, else stretching. */
+  kind(extras: ActivityPlan_DayExtras): DayActivity_Kind | undefined {
+    const kinds = [...extras.logged.map((a) => a.kind), ...extras.open.map((p) => p.kind)];
+    if (kinds.includes("cardio")) return "cardio";
+    if (kinds.includes("stretch")) return "stretch";
+    return undefined;
+  },
+
+  /** Something was done and nothing is left to do. */
+  isDone(extras: ActivityPlan_DayExtras): boolean {
+    return extras.logged.length > 0 && extras.open.length === 0;
+  },
+
+  isEmpty(extras: ActivityPlan_DayExtras): boolean {
+    return extras.logged.length === 0 && extras.open.length === 0;
+  },
+
+  /** What the day is named for: its first activity of the day's kind, done before planned. */
+  figure(extras: ActivityPlan_DayExtras): DayActivity | undefined {
+    const kind = DayExtras.kind(extras);
+    if (kind === undefined) return undefined;
+    const logged = extras.logged.find((a) => a.kind === kind);
+    if (logged) return logged;
+    const plan = extras.open.find((p) => p.kind === kind);
+    return plan && ActivityPlan.activity(plan, plan.date);
+  },
+
+  /** "Incline walk 30 min", "Stretching 15 min": done first, then planned. */
+  parts(extras: ActivityPlan_DayExtras): string[] {
+    return [
+      ...extras.logged.map((a) => `${DayActivity.title(a)} ${a.minutes} min`),
+      ...extras.open.map((p) => `${ActivityPlan.title(p)} ${p.minutes} min`),
+    ];
+  },
+
+  /** "Cardio", "Stretching": the day's name when it holds no workout. */
+  title(extras: ActivityPlan_DayExtras): string | undefined {
+    switch (DayExtras.kind(extras)) {
+      case "cardio":
+        return "Cardio";
+      case "stretch":
+        return "Stretching";
+      default:
+        return undefined;
+    }
+  },
+};
+
 const KINDS: readonly DayActivity_Kind[] = ["cardio", "stretch", "warmup"];
 
 /** The weekday of a `yyyy-MM-dd` date, the same in every time zone. */
@@ -123,6 +182,18 @@ export const ActivityPlan = {
       if (index !== -1) done.set(plan.id, logged.splice(index, 1)[0]);
     }
     return todays.map((plan) => ({ plan, done: done.get(plan.id) }));
+  },
+
+  /** A date's extras. Plans count from today on; a day gone by keeps only what was logged on it. */
+  extras(dateKey: string, today: string, plans: ActivityPlan[], activities: DayActivity[]): ActivityPlan_DayExtras {
+    const logged = DayActivity.on(activities, dateKey).filter((a) => a.kind !== "warmup");
+    const open =
+      dateKey < today
+        ? []
+        : ActivityPlan.onDay(dateKey, plans, activities)
+            .filter((d) => d.done === undefined)
+            .map((d) => d.plan);
+    return { logged, open };
   },
 
   /** What storage gave back, kept only when it is a plan. */

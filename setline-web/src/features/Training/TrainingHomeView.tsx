@@ -53,8 +53,8 @@ import { WorkoutPreviewView } from "./WorkoutPreviewView";
 import { StripDay } from "./WeekStrip";
 import { SessionDetailView } from "../Progress/SessionDetailView";
 import { ActivitySheet, ActivitySheet_openingID, type ActivitySheet_Opening } from "./ActivitySheet";
-import { DayActivityCard, activitySymbol, planSymbol } from "./DayActivityCard";
-import { ActivityPlan } from "../../core/Domain/ActivityPlan";
+import { DayActivityCard, activitySymbol, extrasSymbol, planSymbol } from "./DayActivityCard";
+import { ActivityPlan, DayExtras } from "../../core/Domain/ActivityPlan";
 import { DayActivity } from "../../core/Domain/DayActivity";
 
 /** What has played once since launch, so a tab switch does not replay it. */
@@ -419,7 +419,8 @@ export function TrainingHomeView({
   /** The latest planned day this week that went by unlogged. */
   const lastMissed = (() => {
     for (const day of [...thisWeek].reverse()) {
-      if (day.content.kind === "missed" && !day.isToday) return { day, workout: day.content.value };
+      // A day spent on cardio or stretching wasn't skipped.
+      if (day.content.kind === "missed" && !day.isToday && app.activityDay(day) === undefined) return { day, workout: day.content.value };
     }
     return undefined;
   })();
@@ -533,10 +534,12 @@ export function TrainingHomeView({
     </button>
   );
 
-  /** "Push", "Rest", or what was done. */
+  /** "Push", "Rest", "Cardio", "Stretch", or what was done. */
   const dayLabel = (day: AgendaDay): string => {
     const session = AgendaDay.session(day);
     if (session !== undefined) return session.dayLabel;
+    const activityDay = app.activityDay(day);
+    if (activityDay) return DayExtras.kind(activityDay) === "cardio" ? "Cardio" : "Stretch";
     if (AgendaDay.isRest(day)) return "Rest";
     return AgendaDay.plannedDay(day)?.short ?? "";
   };
@@ -544,6 +547,8 @@ export function TrainingHomeView({
   const dayLabelInk = (day: AgendaDay): string => {
     if (AgendaDay.isLogged(day)) return SL.Signal.action;
     if (day.isToday) return SL.Ink.primary;
+    const activityDay = app.activityDay(day);
+    if (activityDay) return DayExtras.isDone(activityDay) ? SL.Ink.primary : SL.Ink.secondary;
     if (AgendaDay.isRest(day)) return colorOpacity(SL.Signal.recovery, 0.8);
     if (day.isPast) return SL.Ink.tertiary;
     return SL.Ink.secondary;
@@ -571,6 +576,8 @@ export function TrainingHomeView({
       );
     }
     if (day.isToday) {
+      const todayActivity = app.activityDay(day);
+      const todayFigure = todayActivity && extrasSymbol(todayActivity);
       return (
         <div style={{ position: "relative", width: size, height: size }}>
           {/* A ring that leaves it and fades: the next step, waiting. */}
@@ -584,10 +591,37 @@ export function TrainingHomeView({
               animation: breathes ? "sl-training-breathe 1.6s ease-out 0.8s infinite both" : undefined,
             }}
           />
-          {/* White until it is trained: lime is for days done. */}
+          {/* White until it is trained: lime is for days done. A cardio or stretching day carries its figure in the middle. */}
           <div style={{ position: "absolute", inset: -4, borderRadius: "50%", background: colorOpacity(SL.Ink.primary, 0.08) }} />
-          {circle({ boxShadow: `inset 0 0 0 2px ${SL.Ink.primary}` }, <div style={{ width: 8, height: 8, borderRadius: "50%", background: SL.Ink.primary }} />)}
+          {circle(
+            { boxShadow: `inset 0 0 0 2px ${SL.Ink.primary}` },
+            todayFigure !== undefined ? (
+              <SFSymbol name={todayFigure} size={11} weight={700} color={SL.Ink.primary} />
+            ) : (
+              <div style={{ width: 8, height: 8, borderRadius: "50%", background: SL.Ink.primary }} />
+            ),
+          )}
         </div>
+      );
+    }
+    const activityDay = app.activityDay(day);
+    const figure = activityDay && extrasSymbol(activityDay);
+    if (activityDay && figure !== undefined) {
+      // A cardio or stretching day: its figure, filled once it's done, never the cross of a day skipped.
+      const done = DayExtras.isDone(activityDay);
+      if (!done && !day.isPast) {
+        return (
+          <div style={{ position: "relative", width: size, height: size, display: "grid", placeItems: "center" }}>
+            <svg width={size} height={size} style={{ position: "absolute", inset: 0 }} aria-hidden>
+              <circle cx={size / 2} cy={size / 2} r={size / 2 - 0.75} fill="none" stroke={SL.Surface.mute} strokeWidth={1.5} strokeDasharray="3 3" />
+            </svg>
+            <SFSymbol name={figure} size={11} weight={700} color={SL.Ink.secondary} />
+          </div>
+        );
+      }
+      return circle(
+        { background: done ? SL.Surface.raised2 : "transparent", boxShadow: `inset 0 0 0 1.5px ${done ? SL.Ink.secondary : SL.Surface.mute}` },
+        <SFSymbol name={figure} size={11} weight={700} color={done ? SL.Ink.primary : SL.Ink.secondary} />,
       );
     }
     if (AgendaDay.isRest(day)) {
@@ -607,10 +641,13 @@ export function TrainingHomeView({
     );
   };
 
-  /** Cardio or stretching a day holds, planned or done: the first one's symbol, and every one's name for screen readers. */
+  /**
+   * Cardio or stretching a day holds, planned or done: the first one's symbol, and every one's name for screen
+   * readers. A cardio or stretching day draws them in its own mark instead.
+   */
   const extras = (day: AgendaDay): { symbol: string; names: string[]; done: boolean } | undefined => {
-    const logged = DayActivity.on(app.dayActivities, day.key).filter((a) => a.kind !== "warmup");
-    const open = app.plannedActivities(day.key).filter((p) => p.done === undefined).map((p) => p.plan);
+    if (app.activityDay(day) !== undefined) return undefined;
+    const { logged, open } = app.dayExtras(day.key);
     const symbol = logged[0] ? activitySymbol(logged[0]) : open[0] ? planSymbol(open[0]) : undefined;
     if (symbol === undefined) return undefined;
     return { symbol, names: [...logged.map((a) => DayActivity.title(a)), ...open.map((p) => ActivityPlan.title(p))], done: open.length === 0 };
@@ -627,7 +664,7 @@ export function TrainingHomeView({
           scale={0.82}
           bounces
           onPress={() => pick(day)}
-          aria-label={[StripDay.spokenLabel(day), ...(weekExtras[index]?.names.map((n) => `plus ${n.toLowerCase()}`) ?? [])].join(", ")}
+          aria-label={[StripDay.spokenLabel(day, app.activityDay(day)), ...(weekExtras[index]?.names.map((n) => `plus ${n.toLowerCase()}`) ?? [])].join(", ")}
           style={{ flex: "1 1 0", minWidth: 0 }}
         >
           <div style={{ position: "relative" }}>

@@ -29,9 +29,10 @@ import { NumberDisplay } from "../../core/Engine/NumberDisplay";
 import { ProgressOverview, Agenda_weekLabel } from "../../core/Progress/ProgressOverview";
 import type { TrainingSession, WorkoutDay } from "../../core/Domain/Model";
 import { DayPlanSheet } from "./DayPlanSheet";
-import { DayActivity } from "../../core/Domain/DayActivity";
-import { ActivityPlan } from "../../core/Domain/ActivityPlan";
+import { DayExtras } from "../../core/Domain/ActivityPlan";
 import { StripDay } from "./WeekStrip";
+import { extrasSymbol } from "./DayActivityCard";
+import { SFSymbol } from "../../design/SFSymbol";
 import { SessionDetailView } from "../Progress/SessionDetailView";
 
 const listCard = {
@@ -181,6 +182,12 @@ export function AgendaSheet({
     </HStack>
   );
 
+  /** A cardio or stretching day with all of it done. */
+  const activityDone = (day: AgendaDay): boolean => {
+    const activityDay = app.activityDay(day);
+    return activityDay !== undefined && DayExtras.isDone(activityDay);
+  };
+
   const monthDay = (day: AgendaDay, inMonth: boolean) => {
     const isSelected = day.key === selectedKey;
     const ink = isSelected ? SL.Signal.onAction : day.isToday ? SL.Signal.action : inMonth ? SL.Ink.primary : SL.Ink.secondary;
@@ -189,7 +196,7 @@ export function AgendaSheet({
         key={AgendaDay.id(day)}
         type="button"
         className="sl-pressable"
-        aria-label={StripDay.spokenLabel(day)}
+        aria-label={StripDay.spokenLabel(day, app.activityDay(day))}
         aria-pressed={isSelected}
         onClick={() => {
           onSelect(day);
@@ -211,9 +218,12 @@ export function AgendaSheet({
           {`${day.dayNumber}`}
         </Text>
         {/* A session saved on the day: the same dot wherever it shows. */}
-        {AgendaDay.isLogged(day) && (
+        {AgendaDay.isLogged(day) ? (
           <div style={{ position: "absolute", bottom: 6, left: "50%", marginLeft: -2, width: 4, height: 4, borderRadius: "50%", background: isSelected ? SL.Signal.onAction : SL.Signal.action }} />
-        )}
+        ) : activityDone(day) ? (
+          // Cardio or stretching done: there, but not a workout.
+          <div style={{ position: "absolute", bottom: 6, left: "50%", marginLeft: -2, width: 4, height: 4, borderRadius: "50%", background: isSelected ? SL.Signal.onAction : SL.Ink.secondary }} />
+        ) : null}
       </button>
     );
   };
@@ -239,6 +249,7 @@ export function AgendaSheet({
 
   const segment = (day: AgendaDay): string => {
     if (AgendaDay.isLogged(day)) return SL.Signal.action;
+    if (activityDone(day)) return colorOpacity(SL.Ink.secondary, 0.5);
     if (AgendaDay.isRest(day)) return colorOpacity(SL.Signal.recovery, 0.25);
     if (day.isToday) return colorOpacity(SL.Signal.action, 0.45);
     return SL.Surface.hairlineStrong;
@@ -295,14 +306,18 @@ export function AgendaSheet({
 
   /** "+ Incline walk 30 min · Stretching 15 min": done, then still planned. */
   const extrasLine = (day: AgendaDay): string | undefined => {
-    const logged = DayActivity.on(app.dayActivities, day.key).filter((a) => a.kind !== "warmup");
-    const open = app.plannedActivities(day.key).filter((p) => p.done === undefined).map((p) => p.plan);
-    const parts = [...logged.map((a) => `${DayActivity.title(a)} ${a.minutes} min`), ...open.map((p) => `${ActivityPlan.title(p)} ${p.minutes} min`)];
+    const parts = DayExtras.parts(app.dayExtras(day.key));
     return parts.length === 0 ? undefined : `+ ${parts.join(" · ")}`;
   };
 
-  /** The day's session, and under it the cardio and stretching it holds. */
+  /** The day's session, and under it the cardio and stretching it holds. A cardio or stretching day is named for them instead. */
   const rowMain = (day: AgendaDay): ReactNode => {
+    const activityDay = app.activityDay(day);
+    const title = activityDay && DayExtras.title(activityDay);
+    if (activityDay && title !== undefined) {
+      const parts = DayExtras.parts(activityDay).join(" · ");
+      return day.content.kind === "missed" ? rowText(title, `${parts} · ${day.content.value.short} not lifted`) : rowText(title, parts);
+    }
     const extras = extrasLine(day);
     return (
       <VStack alignment="leading" spacing={3} style={{ minWidth: 0 }}>
@@ -373,11 +388,13 @@ export function AgendaSheet({
 
   const dayRow = (day: AgendaDay, index: number) => {
     const highlighted = day.isToday && !AgendaDay.isLogged(day) && !AgendaDay.isRest(day);
-    const rest = AgendaDay.isRest(day);
+    const activityDay = app.activityDay(day);
+    const figure = activityDay && extrasSymbol(activityDay);
+    const rest = AgendaDay.isRest(day) && activityDay === undefined;
     return (
       <div key={AgendaDay.id(day)} style={{ position: "relative", display: "flex", flexDirection: "column", WebkitUserSelect: "none", userSelect: "none" }} {...holdHandlers(day)}>
         <SLRowButton
-          aria-label={StripDay.spokenLabel(day)}
+          aria-label={StripDay.spokenLabel(day, activityDay)}
           onPress={() => {
             if (heldRow.current) heldRow.current = false;
             else open(day);
@@ -405,7 +422,11 @@ export function AgendaSheet({
               <HStack spacing={SL.Space.s2} style={{ flexShrink: 0 }}>
                 {AgendaDay.isLogged(day) ? (
                   <SLDoneMark />
-                ) : rest ? (
+                ) : activityDay && figure !== undefined ? (
+                  <span aria-hidden style={{ width: 20, display: "grid", placeItems: "center" }}>
+                    <SFSymbol name={figure} size={15} weight={600} color={DayExtras.isDone(activityDay) ? SL.Ink.primary : SL.Ink.secondary} />
+                  </span>
+                ) : AgendaDay.isRest(day) ? (
                   <SLGlyph name="moon" size={16} color={SL.Signal.recovery} />
                 ) : day.isToday ? (
                   <SLTodayBadge height={24} />

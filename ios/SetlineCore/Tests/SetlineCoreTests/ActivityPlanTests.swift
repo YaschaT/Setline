@@ -86,6 +86,52 @@ final class ActivityPlanTests: XCTestCase {
         XCTAssertEqual(day.map { $0.done != nil }, [true, false])
     }
 
+    // MARK: What kind of day
+
+    func testADayWithCardioIsACardioDayEvenWithStretchingToo() {
+        let stretch = ActivityPlan(id: "s", date: "2026-12-11", weekly: true, kind: .stretch, minutes: 15, createdAt: now)
+        let day = ActivityPlan.extras(on: "2026-12-18", today: "2026-12-12", plans: [stretch, walk(weekly: true)],
+                                      activities: [], calendar: calendar)
+        XCTAssertEqual(day.kind, .cardio)
+        XCTAssertEqual(day.title, "Cardio")
+        XCTAssertEqual(day.symbol, "figure.walk")
+        XCTAssertFalse(day.isDone)
+        let stretching = ActivityPlan.extras(on: "2026-12-18", today: "2026-12-12", plans: [stretch],
+                                             activities: [], calendar: calendar)
+        XCTAssertEqual(stretching.title, "Stretching")
+    }
+
+    func testADayGoneByCountsOnlyWhatWasLogged() {
+        let plans = [walk(weekly: true)]
+        XCTAssertTrue(ActivityPlan.extras(on: "2026-12-11", today: "2026-12-12", plans: plans, activities: [],
+                                          calendar: calendar).isEmpty, "planned, not done: nothing to show")
+        let stretched = DayActivity(date: "2026-12-11", kind: .stretch, minutes: 10, loggedAt: now)
+        let day = ActivityPlan.extras(on: "2026-12-11", today: "2026-12-12", plans: plans, activities: [stretched],
+                                      calendar: calendar)
+        XCTAssertEqual(day.kind, .stretch)
+        XCTAssertTrue(day.isDone)
+        XCTAssertEqual(day.parts, ["Stretching 10 min"])
+    }
+
+    func testAWarmUpBelongsToItsWorkout() {
+        let warmup = DayActivity(date: "2026-12-11", kind: .warmup, minutes: 6, loggedAt: now)
+        XCTAssertNil(ActivityPlan.extras(on: "2026-12-11", today: "2026-12-11", plans: [], activities: [warmup],
+                                         calendar: calendar).kind)
+    }
+
+    func testWhatIsDoneComesFirstAndTheDayIsDoneOnceNothingIsLeft() {
+        let stretch = ActivityPlan(id: "s", date: "2026-12-11", weekly: false, kind: .stretch, minutes: 15,
+                                   createdAt: now.addingTimeInterval(60))
+        let walked = walk(weekly: false).activity(on: "2026-12-11")
+        let day = ActivityPlan.extras(on: "2026-12-11", today: "2026-12-11", plans: [walk(weekly: false), stretch],
+                                      activities: [walked], calendar: calendar)
+        XCTAssertEqual(day.parts, ["Incline walk 30 min", "Stretching 15 min"])
+        XCTAssertFalse(day.isDone)
+        let both = ActivityPlan.extras(on: "2026-12-11", today: "2026-12-11", plans: [walk(weekly: false)],
+                                       activities: [walked], calendar: calendar)
+        XCTAssertTrue(both.isDone)
+    }
+
     // MARK: Kept with the account
 
     func testAddedChangedAndRemovedByIdLeavingTheRestAlone() throws {

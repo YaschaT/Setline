@@ -1085,7 +1085,8 @@ struct TrainingHomeView: View {
     /// The latest planned day this week that went by unlogged.
     private var lastMissed: (day: AgendaDay, workout: WorkoutDay)? {
         days(containing: Date()).reversed().lazy.compactMap { day -> (AgendaDay, WorkoutDay)? in
-            if case .missed(let workout) = day.content, !day.isToday { return (day, workout) }
+            // A day spent on cardio or stretching wasn't skipped.
+            if case .missed(let workout) = day.content, !day.isToday, app.activityDay(day) == nil { return (day, workout) }
             return nil
         }.first
     }
@@ -1159,12 +1160,12 @@ struct TrainingHomeView: View {
 
     /// Cardio or stretching a day holds, planned or done: the first one's
     /// symbol, and every one's name for VoiceOver.
+    /// A cardio or stretching day draws them in its own mark instead.
     private func extras(_ day: AgendaDay) -> (symbol: String, names: [String], done: Bool)? {
-        let planned = app.plannedActivities(on: day.key)
-        let logged = app.dayActivities.on(day.key).filter { $0.kind != .warmup }
-        let open = planned.filter { $0.done == nil }.map(\.plan)
-        guard let first = logged.first?.symbol ?? open.first?.symbol else { return nil }
-        return (first, logged.map(\.title) + open.map(\.title), open.isEmpty)
+        guard app.activityDay(day) == nil else { return nil }
+        let extras = app.dayExtras(on: day.key)
+        guard let first = extras.logged.first?.symbol ?? extras.open.first?.symbol else { return nil }
+        return (first, extras.logged.map(\.title) + extras.open.map(\.title), extras.isDone)
     }
 
     /// This week as seven marks: trained days filled, today ringed, rest
@@ -1212,7 +1213,7 @@ struct TrainingHomeView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(SLPressStyle(scale: 0.82, bounces: true))
-                .accessibilityLabel(([StripDay.spokenLabel(day)] + (marks[index]?.names.map { "plus \($0.lowercased())" } ?? [])).joined(separator: ", "))
+                .accessibilityLabel(([StripDay.spokenLabel(day, activityDay: app.activityDay(day))] + (marks[index]?.names.map { "plus \($0.lowercased())" } ?? [])).joined(separator: ", "))
                 .accessibilityAddTraits(isPicked(day) ? .isSelected : [])
                 .accessibilityHint("Opens this day")
             }
@@ -1220,9 +1221,10 @@ struct TrainingHomeView: View {
         .padding(.horizontal, -SL.Space.s1)
     }
 
-    /// "Push", "Rest", or what was done.
+    /// "Push", "Rest", "Cardio", "Stretch", or what was done.
     private func dayLabel(_ day: AgendaDay) -> String {
         if let session = day.session { return session.dayLabel }
+        if let kind = app.activityDay(day)?.kind { return kind == .cardio ? "Cardio" : "Stretch" }
         if day.isRest { return "Rest" }
         return day.plannedDay?.short ?? ""
     }
@@ -1230,6 +1232,7 @@ struct TrainingHomeView: View {
     private func dayLabelInk(_ day: AgendaDay) -> Color {
         if day.isLogged { return SL.Signal.action }
         if day.isToday { return SL.Ink.primary }
+        if let activityDay = app.activityDay(day) { return activityDay.isDone ? SL.Ink.primary : SL.Ink.secondary }
         if day.isRest { return SL.Signal.recovery.opacity(0.8) }
         if day.isPast { return SL.Ink.tertiary }
         return SL.Ink.secondary
@@ -1245,15 +1248,38 @@ struct TrainingHomeView: View {
                 .frame(width: size, height: size)
                 .scaleEffect(day.isToday && popsToday ? 0.4 : 1)
         } else if day.isToday {
-            // White until it is trained: lime is for days done.
+            // White until it is trained: lime is for days done. A cardio or
+            // stretching day carries its figure in the middle.
+            let figure = app.activityDay(day)?.symbol
             Circle().strokeBorder(SL.Ink.primary, lineWidth: 2)
                 .background(Circle().fill(SL.Ink.primary.opacity(0.08)).padding(-4))
-                .overlay(Circle().fill(SL.Ink.primary).frame(width: 8, height: 8))
+                .overlay {
+                    if let figure {
+                        Image(systemName: figure).font(.system(size: 11, weight: .bold)).foregroundStyle(SL.Ink.primary)
+                    } else {
+                        Circle().fill(SL.Ink.primary).frame(width: 8, height: 8)
+                    }
+                }
                 // A ring that leaves it and fades: the next step, waiting.
                 .background(
                     Circle()
                         .strokeBorder(SL.Ink.primary.opacity(breathes ? 0 : 0.4), lineWidth: 1.5)
                         .scaleEffect(breathes ? 1.7 : 1)
+                )
+                .frame(width: size, height: size)
+        } else if let activityDay = app.activityDay(day), let figure = activityDay.symbol {
+            // A cardio or stretching day: its figure, filled once it's done,
+            // never the cross of a day skipped.
+            Circle()
+                .fill(activityDay.isDone ? SL.Surface.raised2 : .clear)
+                .overlay(
+                    Circle().strokeBorder(activityDay.isDone ? SL.Ink.secondary : SL.Surface.mute,
+                                          style: StrokeStyle(lineWidth: 1.5, dash: activityDay.isDone || day.isPast ? [] : [3, 3]))
+                )
+                .overlay(
+                    Image(systemName: figure)
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(activityDay.isDone ? SL.Ink.primary : SL.Ink.secondary)
                 )
                 .frame(width: size, height: size)
         } else if day.isRest {

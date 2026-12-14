@@ -270,12 +270,18 @@ struct AgendaSheet: View {
                             .fill(isSelected ? SL.Signal.onAction : SL.Signal.action)
                             .frame(width: 4, height: 4)
                             .padding(.bottom, 6)
+                    } else if app.activityDay(day)?.isDone == true {
+                        // Cardio or stretching done: there, but not a workout.
+                        Circle()
+                            .fill(isSelected ? SL.Signal.onAction : SL.Ink.secondary)
+                            .frame(width: 4, height: 4)
+                            .padding(.bottom, 6)
                     }
                 }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(StripDay.spokenLabel(day))
+        .accessibilityLabel(StripDay.spokenLabel(day, activityDay: app.activityDay(day)))
         .accessibilityAddTraits(isSelected ? [.isSelected, .isButton] : .isButton)
     }
 
@@ -310,6 +316,7 @@ struct AgendaSheet: View {
 
     private func segment(_ day: AgendaDay) -> Color {
         if day.isLogged { return SL.Signal.action }
+        if app.activityDay(day)?.isDone == true { return SL.Ink.secondary.opacity(0.5) }
         if day.isRest { return SL.Signal.recovery.opacity(0.25) }
         if day.isToday { return SL.Signal.action.opacity(0.45) }
         return SL.Surface.hairlineStrong
@@ -330,6 +337,8 @@ struct AgendaSheet: View {
 
     private func dayRow(_ day: AgendaDay) -> some View {
         let highlighted = day.isToday && !day.isLogged && !day.isRest
+        let activityDay = app.activityDay(day)
+        let compact = day.isRest && activityDay == nil
         return Button {
             if heldRow { heldRow = false } else { open(day) }
         } label: {
@@ -338,7 +347,7 @@ struct AgendaSheet: View {
                     weekday: day.weekday,
                     day: day.dayNumber,
                     weekdayInk: highlighted ? SL.Signal.action : SL.Ink.secondary,
-                    dayInk: highlighted ? SL.Signal.action : day.isRest ? SL.Ink.secondary : SL.Ink.primary
+                    dayInk: highlighted ? SL.Signal.action : compact ? SL.Ink.secondary : SL.Ink.primary
                 )
             } main: {
                 rowMain(day)
@@ -346,6 +355,11 @@ struct AgendaSheet: View {
                 HStack(spacing: SL.Space.s2) {
                     if day.isLogged {
                         SLDoneMark()
+                    } else if let activityDay, let figure = activityDay.symbol {
+                        Image(systemName: figure)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(activityDay.isDone ? SL.Ink.primary : SL.Ink.secondary)
+                            .frame(width: 20)
                     } else if day.isRest {
                         SLGlyph(name: .moon, size: 16).foregroundStyle(SL.Signal.recovery)
                     } else if day.isToday {
@@ -355,8 +369,8 @@ struct AgendaSheet: View {
                 }
             }
             .padding(.horizontal, SL.Space.s4)
-            .padding(.vertical, day.isRest ? SL.Space.s2 : SL.Space.s3)
-            .frame(minHeight: day.isRest ? 54 : 72)
+            .padding(.vertical, compact ? SL.Space.s2 : SL.Space.s3)
+            .frame(minHeight: compact ? 54 : 72)
             .background(highlighted ? SL.Signal.action.opacity(0.06) : Color.clear)
             .contentShape(Rectangle())
         }
@@ -368,13 +382,28 @@ struct AgendaSheet: View {
             }
         )
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(StripDay.spokenLabel(day))
+        .accessibilityLabel(StripDay.spokenLabel(day, activityDay: activityDay))
         .accessibilityHint(hint(for: day))
         .accessibilityAction(named: "Change this day") { planning = PlannedDate(date: day.date) }
     }
 
-    /// The day's session, and under it the cardio and stretching it holds.
+    /// The day's session, and under it the cardio and stretching it holds. A
+    /// cardio or stretching day is named for them instead.
+    @ViewBuilder
     private func rowMain(_ day: AgendaDay) -> some View {
+        if let activityDay = app.activityDay(day), let title = activityDay.title {
+            switch day.content {
+            case .missed(let workout):
+                rowText(title, ([activityDay.parts.joined(separator: " · ")] + ["\(workout.short) not lifted"]).joined(separator: " · "))
+            default:
+                rowText(title, activityDay.parts.joined(separator: " · "))
+            }
+        } else {
+            workoutMain(day)
+        }
+    }
+
+    private func workoutMain(_ day: AgendaDay) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             rowCore(day)
             if let extras = extrasLine(day) {
@@ -389,9 +418,7 @@ struct AgendaSheet: View {
 
     /// "+ Incline walk 30 min · Stretching 15 min": done, then still planned.
     private func extrasLine(_ day: AgendaDay) -> String? {
-        let logged = app.dayActivities.on(day.key).filter { $0.kind != .warmup }
-        let open = app.plannedActivities(on: day.key).filter { $0.done == nil }.map(\.plan)
-        let parts = logged.map { "\($0.title) \($0.minutes) min" } + open.map { "\($0.title) \($0.minutes) min" }
+        let parts = app.dayExtras(on: day.key).parts
         return parts.isEmpty ? nil : "+ " + parts.joined(separator: " · ")
     }
 

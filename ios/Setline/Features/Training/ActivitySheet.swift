@@ -14,17 +14,21 @@ struct ActivitySheet: View {
         case edit(DayActivity)
         /// Today's planned one, started or logged from the card.
         case planned(ActivityPlan)
-        /// Cardio or stretching put on a date ahead.
-        case plan(on: Date)
+        /// Cardio or stretching put on a date ahead; with a kind, the day is
+        /// being made a cardio day or a stretching day.
+        case plan(on: Date, kind: DayActivity.Kind? = nil, weekly: Bool = true)
         case editPlan(ActivityPlan, on: Date)
+        /// A day gone by: what was done on it, logged for that date.
+        case logOn(Date, DayActivity.Kind)
 
         var id: String {
             switch self {
             case .new(let kind): return "activity-\(kind.rawValue)"
             case .edit(let activity): return "activity-\(activity.id)"
             case .planned(let plan): return "activity-planned-\(plan.id)"
-            case .plan(let date): return "activity-plan-\(Schedule.dateKey(date))"
+            case .plan(let date, let kind, _): return "activity-plan-\(Schedule.dateKey(date))-\(kind?.rawValue ?? "any")"
             case .editPlan(let plan, _): return "activity-editplan-\(plan.id)"
+            case .logOn(let date, let kind): return "activity-log-\(Schedule.dateKey(date))-\(kind.rawValue)"
             }
         }
     }
@@ -37,6 +41,8 @@ struct ActivitySheet: View {
     /// Today's workout, which the warm-up is chosen for.
     let workout: WorkoutDay?
     let onClose: () -> Void
+    /// Called once something is planned or logged, before the sheet closes.
+    let onSaved: (() -> Void)?
 
     @State private var kind: DayActivity.Kind
     @State private var machine: DayActivity.Machine
@@ -55,10 +61,12 @@ struct ActivitySheet: View {
     @State private var finished = false
     @State private var confirmsDelete = false
 
-    init(opening: Opening, workout: WorkoutDay?, history: [DayActivity], onClose: @escaping () -> Void) {
+    init(opening: Opening, workout: WorkoutDay?, history: [DayActivity], onClose: @escaping () -> Void,
+         onSaved: (() -> Void)? = nil) {
         self.opening = opening
         self.workout = workout
         self.onClose = onClose
+        self.onSaved = onSaved
         let base: DayActivity?
         let startKind: DayActivity.Kind
         var weekly = true
@@ -72,9 +80,13 @@ struct ActivitySheet: View {
         case .planned(let plan):
             base = plan.activity(on: plan.date)
             startKind = plan.kind
-        case .plan:
-            startKind = .cardio
-            base = history.last(.cardio)
+        case .plan(_, let preset, let repeats):
+            startKind = preset ?? .cardio
+            base = history.last(startKind)
+            weekly = repeats
+        case .logOn(_, let preset):
+            startKind = preset
+            base = history.last(preset)
         case .editPlan(let plan, _):
             base = plan.activity(on: plan.date)
             startKind = plan.kind
@@ -101,7 +113,22 @@ struct ActivitySheet: View {
     /// The date being planned, in either planning mode.
     private var planDate: Date? {
         switch opening {
-        case .plan(let date), .editPlan(_, let date): return date
+        case .plan(let date, _, _), .editPlan(_, let date): return date
+        default: return nil
+        }
+    }
+
+    /// A day gone by, logged for its own date.
+    private var logDate: Date? {
+        if case .logOn(let date, _) = opening { return date }
+        return nil
+    }
+
+    /// Cardio or stretching chosen before the sheet opened: no picker then.
+    private var presetKind: DayActivity.Kind? {
+        switch opening {
+        case .plan(_, let kind, _): return kind
+        case .logOn(_, let kind): return kind
         default: return nil
         }
     }
@@ -117,7 +144,7 @@ struct ActivitySheet: View {
     }
 
     /// "Sunday"
-    private var weekday: String { planDate.map(WeekPlan.fullWeekday) ?? "" }
+    private var weekday: String { (planDate ?? logDate).map(WeekPlan.fullWeekday) ?? "" }
 
     private var warmup: GeneralWarmup {
         GeneralWarmup.make(exerciseIDs: workout?.exercises.map(\.exerciseID) ?? [])
@@ -139,7 +166,7 @@ struct ActivitySheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: SL.Space.s5) {
                         head
-                        if editing == nil, editingPlan == nil, startedPlan == nil { kindPicker }
+                        if editing == nil, editingPlan == nil, startedPlan == nil, presetKind == nil { kindPicker }
                         switch kind {
                         case .cardio: cardioSettings
                         case .stretch: stretchSettings
@@ -230,6 +257,7 @@ struct ActivitySheet: View {
     private var headTitle: String {
         if let editing { return editing.title }
         if let plan = editingPlan ?? startedPlan { return plan.title }
+        if let presetKind { return "\(Self.kindTitle(presetKind)) on \(weekday)" }
         if planDate != nil { return "Add to \(weekday)" }
         return "Add to today"
     }
@@ -561,9 +589,13 @@ struct ActivitySheet: View {
             } else if planDate != nil {
                 Button(weekly ? "Plan every \(weekday)" : "Plan for \(weekday)") {
                     if let plan = planSnapshot { app.savePlan(plan) }
+                    onSaved?()
                     onClose()
                 }
                 .buttonStyle(SLPrimaryButtonStyle())
+            } else if logDate != nil {
+                Button("Log for \(weekday)") { log(from: nil) }
+                    .buttonStyle(SLPrimaryButtonStyle())
             } else if let editing {
                 Button("Save") { log(from: editing) }
                     .buttonStyle(SLPrimaryButtonStyle())
@@ -744,6 +776,11 @@ struct ActivitySheet: View {
         }
         activity.minutes = minutesDone
         activity.planID = startedPlan?.id
+        if let logDate {
+            // Kept on its own day, at noon, so it sorts within that day.
+            activity.date = Schedule.dateKey(logDate)
+            activity.loggedAt = (Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: logDate) ?? logDate).timeIntervalSince1970
+        }
         if let existing {
             activity.id = existing.id
             activity.date = existing.date
@@ -756,6 +793,7 @@ struct ActivitySheet: View {
         app.saveActivity(activity)
         UIApplication.shared.isIdleTimerDisabled = false
         Self.cancelNotice()
+        onSaved?()
         onClose()
     }
 

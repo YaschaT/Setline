@@ -85,14 +85,20 @@ struct StripDay: View {
     }
 
     /// Spoken as the date, today, what it holds and how it got there.
-    static func spokenLabel(_ day: AgendaDay) -> String {
+    static func spokenLabel(_ day: AgendaDay, activityDay: ActivityPlan.DayExtras? = nil) -> String {
         var parts = ["\(WeekPlan.fullWeekday(day.date)) \(spokenDate(day.date))"]
         if day.isToday { parts.append("today") }
+        let kindOfDay = activityDay?.title.map { "\($0.lowercased()) day" }
         switch day.content {
         case .session(let session): parts.append("\(session.dayLabel), logged")
         case .planned(let workout): parts.append("\(workout.short), planned")
-        case .missed(let workout): parts.append("\(workout.short), not logged")
-        case .rest: parts.append("rest day")
+        case .missed(let workout):
+            parts.append(kindOfDay.map { "\($0), \(workout.short) not lifted" } ?? "\(workout.short), not logged")
+        case .rest: parts.append(kindOfDay ?? "rest day")
+        }
+        if let activityDay {
+            parts.append(activityDay.parts.joined(separator: ", ").lowercased())
+            if activityDay.isDone { parts.append("done") }
         }
         if day.isMoved || day.isOverridden { parts.append("moved by you") }
         return parts.joined(separator: ", ")

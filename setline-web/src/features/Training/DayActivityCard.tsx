@@ -1,18 +1,19 @@
 // DayActivityCard.swift — under today's workout: what else today held — an
-// incline walk, a stretch — one line each, and the way to add one. What was
+// incline walk, a stretch — one line each, and Cardio and Stretching to add one. What was
 // planned for today and isn't done yet comes first, ready to start. Before a
 // workout it also offers that workout's warm-up. Neutral throughout: the lime
 // stays with Start training.
+import { useLayoutEffect, useRef, useState } from "react";
 import { SL } from "../../design/tokens";
 import { HStack, Spacer, Text, VStack } from "../../design/swiftui";
 import { SFSymbol } from "../../design/SFSymbol";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLOverline, SLRowButton } from "../../design/components/SLPieces";
 import { SLHairline, slBody, slMeta } from "../../design/components/SLText";
-import { DayActivity, GeneralWarmup } from "../../core/Domain/DayActivity";
+import { DayActivity, GeneralWarmup, type DayActivity_Kind } from "../../core/Domain/DayActivity";
 import type { WorkoutDay } from "../../core/Domain/Model";
-import { ActivityPlan, type ActivityPlan_OnDay } from "../../core/Domain/ActivityPlan";
-import type { ActivitySheet_Opening } from "./ActivitySheet";
+import { ActivityPlan, DayExtras, type ActivityPlan_DayExtras, type ActivityPlan_OnDay } from "../../core/Domain/ActivityPlan";
+import { ActivitySheet_kindTitle, type ActivitySheet_Opening } from "./ActivitySheet";
 
 /** "figure.walk" and the like, for the row. */
 export function activitySymbol(activity: DayActivity): string {
@@ -42,6 +43,12 @@ export function activitySymbol(activity: DayActivity): string {
 /** A plan's row symbol: what it would log as. */
 export function planSymbol(plan: ActivityPlan): string {
   return activitySymbol(ActivityPlan.activity(plan, plan.date));
+}
+
+/** The figure of what a day is: its first cardio, or stretching. */
+export function extrasSymbol(extras: ActivityPlan_DayExtras): string | undefined {
+  const figure = DayExtras.figure(extras);
+  return figure && activitySymbol(figure);
 }
 
 export function DayActivityCard({
@@ -143,8 +150,67 @@ export function DayActivityCard({
           </div>
         )}
         {(activities.length > 0 || toDo.length > 0 || offersWarmup) && <SLHairline />}
-        {row("add", "plus", "Cardio or stretching", undefined, false, "Cardio or stretching: incline walk, bike, stretching, with a timer", () => onOpen({ kind: "new", value: "cardio" }))}
+        <ActivityKindPair onPick={(kind) => onOpen({ kind: "new", value: kind })} />
       </div>
     </VStack>
+  );
+}
+
+/** "figure.walk", "figure.cooldown": what a kind of day is drawn with. */
+export function kindSymbol(kind: DayActivity_Kind): string {
+  return kind === "stretch" ? "figure.cooldown" : "figure.walk";
+}
+
+/**
+ * Cardio and Stretching side by side, each by its own name: the two kinds a day can hold besides lifting, in place of
+ * one "add" row. Where the two don't fit next to each other, as on a phone, they stack (ViewThatFits).
+ */
+export function ActivityKindPair({ iconSize = 36, onPick }: { iconSize?: number; onPick: (kind: DayActivity_Kind) => void }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const textRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  const [stacked, setStacked] = useState(true);
+  useLayoutEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    const fit = () => {
+      const widest = Math.max(0, ...textRefs.current.map((t) => t?.getBoundingClientRect().width ?? 0));
+      // Padding, the icon, three gaps, the name, the spacer's least and the +.
+      const half = SL.Space.s4 * 2 + iconSize + SL.Space.s3 * 3 + widest + SL.Space.s1 + 12;
+      const next = box.clientWidth < half * 2 + 1;
+      setStacked((s) => (s === next ? s : next));
+    };
+    fit();
+    const observer = new ResizeObserver(fit);
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [iconSize]);
+
+  const half = (kind: DayActivity_Kind, index: number) => (
+    <SLRowButton
+      key={kind}
+      onPress={() => onPick(kind)}
+      aria-label={`Add ${kind === "stretch" ? "stretching" : "cardio"}: ${kind === "stretch" ? "minutes and a video to follow, with a timer" : "incline walk, bike, run and more, with a timer"}`}
+      style={{ flex: "1 1 0", minWidth: 0 }}
+    >
+      <HStack spacing={SL.Space.s3} style={{ alignSelf: "stretch", minHeight: 60, padding: `${SL.Space.s3}px ${SL.Space.s4}px` }}>
+        <span aria-hidden style={{ width: iconSize, height: iconSize, flexShrink: 0, borderRadius: SL.Radius.md, background: SL.Surface.raised2, display: "grid", placeItems: "center" }}>
+          <SFSymbol name={kindSymbol(kind)} size={Math.round(iconSize * 0.42)} weight={600} color={SL.Ink.primary} />
+        </span>
+        <span ref={(el) => void (textRefs.current[index] = el)} style={{ flexShrink: 0, whiteSpace: "nowrap" }}>
+          <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+            {ActivitySheet_kindTitle(kind)}
+          </Text>
+        </span>
+        <Spacer minLength={SL.Space.s1} />
+        <SFSymbol name="plus" size={12} weight={600} color={SL.Ink.tertiary} />
+      </HStack>
+    </SLRowButton>
+  );
+  return (
+    <div ref={boxRef} style={{ alignSelf: "stretch", display: "flex", flexDirection: stacked ? "column" : "row", alignItems: "stretch" }}>
+      {half("cardio", 0)}
+      {stacked ? <SLHairline /> : <div aria-hidden style={{ width: 1, flexShrink: 0, background: SL.Surface.hairline, margin: `${SL.Space.s3}px 0` }} />}
+      {half("stretch", 1)}
+    </div>
   );
 }

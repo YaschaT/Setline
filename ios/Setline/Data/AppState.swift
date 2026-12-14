@@ -972,6 +972,8 @@ final class AppState {
 
     /// Planned days of the last two weeks that passed with nothing logged and
     /// were not answered yet, newest first.
+    /// Workout days gone by without a log — but not the ones spent on cardio
+    /// or stretching instead: those weren't skipped.
     var missedDays: [AgendaDay] {
         Agenda.missed(
             plan: schedulePlan,
@@ -980,6 +982,7 @@ final class AppState {
             deload: activeDeload,
             dismissed: answeredMissed
         )
+        .filter { dayExtras(on: $0.key).logged.isEmpty }
     }
 
     /// Records changes the user made outside a workout — a rearranged week,
@@ -1089,6 +1092,26 @@ final class AppState {
     /// A date's plans, each with what was logged for it.
     func plannedActivities(on dateKey: String) -> [ActivityPlan.OnDay] {
         ActivityPlan.onDay(dateKey, plans: activityPlans, activities: dayActivities)
+    }
+
+    /// What a date holds besides lifting: what makes a day without a workout
+    /// a cardio day or a stretching day.
+    func dayExtras(on dateKey: String) -> ActivityPlan.DayExtras {
+        ActivityPlan.extras(on: dateKey, today: Schedule.dateKey(Date()), plans: activityPlans, activities: dayActivities)
+    }
+
+    /// A day without lifting that holds cardio or stretching: a rest day with
+    /// them, or a workout day gone by on which only they were done. Such a day
+    /// reads as a cardio or stretching day on the strip and in the agenda,
+    /// never as skipped. Nil for every other day.
+    func activityDay(_ day: AgendaDay) -> ActivityPlan.DayExtras? {
+        let extras = dayExtras(on: day.key)
+        guard extras.kind != nil else { return nil }
+        switch day.content {
+        case .rest: return extras
+        case .missed where !day.isToday && !extras.logged.isEmpty: return extras
+        default: return nil
+        }
     }
 
     // MARK: - Saved meals

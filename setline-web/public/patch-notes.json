@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "2026-12-14",
+      "date": "2026-12-14",
+      "title": "Cardio and stretching days",
+      "items": [
+        "Change this day now lists Cardio and Stretching next to your workouts and Rest. Pick one and that day becomes a cardio or stretching day: set it up, once or every week, and the lifting comes off it.",
+        "On a workout day, the card under your workout has a Cardio and a Stretching button to add one next to it. A day you already logged can take them too, and a day gone by can log what you did.",
+        "A day you spent on cardio or stretching instead of lifting no longer shows as skipped. The week strip and the Agenda show it with its own figure."
+      ]
+    },
+    {
       "id": "2026-12-11-2",
       "date": "2026-12-11",
       "title": "Plan cardio and stretching on a day",

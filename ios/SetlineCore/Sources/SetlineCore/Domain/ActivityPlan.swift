@@ -116,4 +116,64 @@ public struct ActivityPlan: Codable, Equatable, Sendable, Identifiable {
         guard activity.kind == kind else { return false }
         return kind != .cardio || machine == nil || activity.machine == machine
     }
+
+    // MARK: - What kind of day
+
+    /// What a date holds besides lifting: the cardio and stretching logged on
+    /// it and, from today on, what is still planned. A warm-up belongs to its
+    /// workout, so it doesn't count. On a day without a workout this is what
+    /// the day is: a cardio day, a stretching day.
+    public struct DayExtras: Equatable, Sendable {
+        public let logged: [DayActivity]
+        public let open: [ActivityPlan]
+
+        public init(logged: [DayActivity], open: [ActivityPlan]) {
+            self.logged = logged
+            self.open = open
+        }
+
+        /// Cardio when there is any, else stretching.
+        public var kind: DayActivity.Kind? {
+            let kinds = logged.map(\.kind) + open.map(\.kind)
+            if kinds.contains(.cardio) { return .cardio }
+            if kinds.contains(.stretch) { return .stretch }
+            return nil
+        }
+
+        /// Something was done and nothing is left to do.
+        public var isDone: Bool { !logged.isEmpty && open.isEmpty }
+        public var isEmpty: Bool { logged.isEmpty && open.isEmpty }
+
+        /// The figure of what the day is: its first cardio, or stretching.
+        public var symbol: String? {
+            guard let kind else { return nil }
+            if let activity = logged.first(where: { $0.kind == kind }) { return activity.symbol }
+            return open.first { $0.kind == kind }?.symbol
+        }
+
+        /// "Incline walk 30 min", "Stretching 15 min": done first, then planned.
+        public var parts: [String] {
+            logged.map { "\($0.title) \($0.minutes) min" } + open.map { "\($0.title) \($0.minutes) min" }
+        }
+
+        /// "Cardio", "Stretching": the day's name when it holds no workout.
+        public var title: String? {
+            switch kind {
+            case .cardio: return "Cardio"
+            case .stretch: return "Stretching"
+            default: return nil
+            }
+        }
+    }
+
+    /// A date's extras. Plans count from today on; a day gone by keeps only
+    /// what was logged on it.
+    public static func extras(on dateKey: String, today: String, plans: [ActivityPlan], activities: [DayActivity],
+                              calendar: Calendar = .current) -> DayExtras {
+        let logged = activities.on(dateKey).filter { $0.kind != .warmup }
+        let open = dateKey < today ? [] : onDay(dateKey, plans: plans, activities: activities, calendar: calendar)
+            .filter { $0.done == nil }
+            .map(\.plan)
+        return DayExtras(logged: logged, open: open)
+    }
 }

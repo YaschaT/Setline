@@ -13,6 +13,7 @@ import { slLineHeight } from "../../design/SLDynamicType";
 import { AgendaDay } from "../../core/Engine/Agenda";
 import { WeekPlan } from "../../core/Engine/WeekPlan";
 import { formatEnUS } from "../../core/Support/calendar";
+import { DayExtras, type ActivityPlan_DayExtras } from "../../core/Domain/ActivityPlan";
 
 /** `.onTapGesture` + `.onLongPressGesture` (0.5 s, as SwiftUI's default). */
 export function useTapAndHold(onTap: () => void, onHold: () => void) {
@@ -126,9 +127,11 @@ export function StripDay({ day, isSelected }: { day: AgendaDay; isSelected: bool
 }
 
 /** Spoken as the date, today, what it holds and how it got there. */
-StripDay.spokenLabel = (day: AgendaDay): string => {
+StripDay.spokenLabel = (day: AgendaDay, activityDay?: ActivityPlan_DayExtras): string => {
   const parts = [`${WeekPlan.fullWeekday(day.date)} ${formatEnUS(day.date, "d MMMM")}`];
   if (day.isToday) parts.push("today");
+  const title = activityDay && DayExtras.title(activityDay);
+  const kindOfDay = title !== undefined ? `${title.toLowerCase()} day` : undefined;
   switch (day.content.kind) {
     case "session":
       parts.push(`${day.content.value.dayLabel}, logged`);
@@ -137,11 +140,15 @@ StripDay.spokenLabel = (day: AgendaDay): string => {
       parts.push(`${day.content.value.short}, planned`);
       break;
     case "missed":
-      parts.push(`${day.content.value.short}, not logged`);
+      parts.push(kindOfDay !== undefined ? `${kindOfDay}, ${day.content.value.short} not lifted` : `${day.content.value.short}, not logged`);
       break;
     case "rest":
-      parts.push("rest day");
+      parts.push(kindOfDay ?? "rest day");
       break;
+  }
+  if (activityDay) {
+    parts.push(DayExtras.parts(activityDay).join(", ").toLowerCase());
+    if (DayExtras.isDone(activityDay)) parts.push("done");
   }
   if (AgendaDay.isMoved(day) || day.isOverridden) parts.push("moved by you");
   return parts.join(", ");

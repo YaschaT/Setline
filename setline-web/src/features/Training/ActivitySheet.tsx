@@ -29,9 +29,11 @@ export type ActivitySheet_Opening =
   | { kind: "edit"; value: DayActivity }
   /** Today's planned one, started or logged from the card. */
   | { kind: "planned"; value: ActivityPlan }
-  /** Cardio or stretching put on a date ahead. */
-  | { kind: "plan"; date: Date }
-  | { kind: "editPlan"; value: ActivityPlan; date: Date };
+  /** Cardio or stretching put on a date ahead; with a kind, the day is being made a cardio day or a stretching day. */
+  | { kind: "plan"; date: Date; preset?: DayActivity_Kind; weekly?: boolean }
+  | { kind: "editPlan"; value: ActivityPlan; date: Date }
+  /** A day gone by: what was done on it, logged for that date. */
+  | { kind: "logOn"; date: Date; preset: DayActivity_Kind };
 
 export const ActivitySheet_openingID = (opening: ActivitySheet_Opening): string => {
   switch (opening.kind) {
@@ -42,9 +44,11 @@ export const ActivitySheet_openingID = (opening: ActivitySheet_Opening): string 
     case "planned":
       return `activity-planned-${opening.value.id}`;
     case "plan":
-      return `activity-plan-${Schedule.dateKey(opening.date)}`;
+      return `activity-plan-${Schedule.dateKey(opening.date)}-${opening.preset ?? "any"}`;
     case "editPlan":
       return `activity-editplan-${opening.value.id}`;
+    case "logOn":
+      return `activity-log-${Schedule.dateKey(opening.date)}-${opening.preset}`;
   }
 };
 
@@ -71,6 +75,7 @@ export function ActivitySheet({
   history,
   onClose,
   onRunning,
+  onSaved,
 }: {
   opening: ActivitySheet_Opening;
   /** Today's workout, which the warm-up is chosen for. */
@@ -79,18 +84,24 @@ export function ActivitySheet({
   onClose: () => void;
   /** While the timer runs the sheet does not close on a stray tap. */
   onRunning?: (running: boolean) => void;
+  /** Called once something is planned or logged, before the sheet closes. */
+  onSaved?: () => void;
 }) {
   const app = useApp();
   const editing = opening.kind === "edit" ? opening.value : undefined;
   const editingPlan = opening.kind === "editPlan" ? opening.value : undefined;
   const startedPlan = opening.kind === "planned" ? opening.value : undefined;
   const planDate = opening.kind === "plan" || opening.kind === "editPlan" ? opening.date : undefined;
-  const weekday = planDate ? WeekPlan.fullWeekday(planDate) : "";
+  /** A day gone by, logged for its own date. */
+  const logDate = opening.kind === "logOn" ? opening.date : undefined;
+  /** Cardio or stretching chosen before the sheet opened: no picker then. */
+  const presetKind = opening.kind === "plan" ? opening.preset : opening.kind === "logOn" ? opening.preset : undefined;
+  const weekday = planDate ? WeekPlan.fullWeekday(planDate) : logDate ? WeekPlan.fullWeekday(logDate) : "";
 
   const [initial] = useState(() => {
     const fromPlan = editingPlan ?? startedPlan;
     const kind: DayActivity_Kind =
-      opening.kind === "edit" ? opening.value.kind : opening.kind === "new" ? opening.value : fromPlan ? fromPlan.kind : "cardio";
+      opening.kind === "edit" ? opening.value.kind : opening.kind === "new" ? opening.value : fromPlan ? fromPlan.kind : (presetKind ?? "cardio");
     const base =
       opening.kind === "edit" ? opening.value : fromPlan ? ActivityPlan.activity(fromPlan, fromPlan.date) : DayActivity.lastKind(history, kind);
     const machine: DayActivity_Machine = base?.machine ?? DayActivity.lastKind(history, "cardio")?.machine ?? "inclineWalk";
@@ -104,7 +115,7 @@ export function ActivitySheet({
       level: base?.level ?? defaults.level ?? 8,
       zone: base?.zone ?? (kind === "cardio" ? 2 : undefined),
       link: base?.link ?? DayActivity.lastKind(history, "stretch")?.link ?? "",
-      weekly: editingPlan?.weekly ?? true,
+      weekly: editingPlan?.weekly ?? (opening.kind === "plan" ? (opening.weekly ?? true) : true),
     };
   });
   const [kind, setKind] = useState<DayActivity_Kind>(initial.kind);
@@ -421,11 +432,17 @@ export function ActivitySheet({
           : DayActivity.make({ date, kind: "warmup", minutes: minutesDone, moves: warmup.moves.map((m) => m.name) });
     activity = { ...activity, minutes: minutesDone };
     if (startedPlan) activity = { ...activity, planID: startedPlan.id };
+    if (logDate) {
+      // Kept on its own day, at noon, so it sorts within that day.
+      const noon = new Date(logDate.getFullYear(), logDate.getMonth(), logDate.getDate(), 12);
+      activity = { ...activity, date: Schedule.dateKey(logDate), loggedAt: noon.getTime() / 1000 };
+    }
     if (editing) {
       activity = { ...activity, id: editing.id, date: editing.date, loggedAt: editing.loggedAt };
       if (editing.kind === "warmup" && !running) activity = { ...activity, moves: editing.moves, minutes: editing.minutes };
     }
     app.saveActivity(activity);
+    onSaved?.();
     onClose();
   };
 
@@ -574,6 +591,7 @@ export function ActivitySheet({
   const savePlan = () => {
     const plan = planSnapshot();
     if (plan) app.savePlan(plan);
+    onSaved?.();
     onClose();
   };
 
@@ -590,6 +608,8 @@ export function ActivitySheet({
         </>
       ) : planDate ? (
         <SLPrimaryButton onPress={savePlan}>{weekly ? `Plan every ${weekday}` : `Plan for ${weekday}`}</SLPrimaryButton>
+      ) : logDate ? (
+        <SLPrimaryButton onPress={log}>{`Log for ${weekday}`}</SLPrimaryButton>
       ) : editing ? (
         <>
           <SLPrimaryButton onPress={log}>Save</SLPrimaryButton>
@@ -624,9 +644,11 @@ export function ActivitySheet({
           ? DayActivity.title(editing)
           : (editingPlan ?? startedPlan)
             ? ActivityPlan.title((editingPlan ?? startedPlan)!)
-            : planDate
-              ? `Add to ${weekday}`
-              : "Add to today"}
+            : presetKind
+              ? `${ActivitySheet_kindTitle(presetKind)} on ${weekday}`
+              : planDate
+                ? `Add to ${weekday}`
+                : "Add to today"}
       </Text>
       <Spacer />
       <PressButton onPress={onClose} style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: SL.Space.hitMin }}>
@@ -660,7 +682,7 @@ export function ActivitySheet({
         <>
           <VStack alignment="leading" spacing={SL.Space.s5} style={{ flex: "1 1 0", minHeight: 0, alignSelf: "stretch", overflowY: "auto", overflowX: "hidden", paddingBottom: SL.Space.s4 }}>
             {head}
-            {!editing && !editingPlan && !startedPlan && (
+            {!editing && !editingPlan && !startedPlan && presetKind === undefined && (
               <HStack spacing={SL.Space.s2}>
                 {(planDate ? (["cardio", "stretch"] as DayActivity_Kind[]) : DayActivity.kinds).map((option) => (
                   <SLChip key={option} title={ActivitySheet_kindTitle(option)} look={kind === option ? "selected" : "unselected"} action={() => pickKind(option)} />

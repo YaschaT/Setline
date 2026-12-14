@@ -1,7 +1,7 @@
 // Port of ios/SetlineCore/Tests/SetlineCoreTests/ActivityPlanTests.swift.
 import { describe, test } from "node:test";
 import { assertEqual, assertNil, assertTrue } from "../helpers";
-import { ActivityPlan } from "../../src/core/Domain/ActivityPlan";
+import { ActivityPlan, DayExtras } from "../../src/core/Domain/ActivityPlan";
 import { DayActivity } from "../../src/core/Domain/DayActivity";
 import { LegacyAdapter } from "../../src/core/Legacy/LegacyAdapter";
 import { LegacyState } from "../../src/core/Legacy/LegacyState";
@@ -78,6 +78,44 @@ describe("ActivityPlanTests", () => {
     const stretched = DayActivity.make({ date: "2026-12-11", kind: "stretch", minutes: 10, loggedAt: now });
     const day = ActivityPlan.onDay("2026-12-11", [first, second], [stretched]);
     assertEqual(day.map((d) => d.done !== undefined), [true, false]);
+  });
+
+  // MARK: What kind of day
+
+  test("testADayWithCardioIsACardioDayEvenWithStretchingToo", () => {
+    const stretch = ActivityPlan.make({ id: "s", date: "2026-12-11", weekly: true, kind: "stretch", minutes: 15, createdAt: now });
+    const day = ActivityPlan.extras("2026-12-18", "2026-12-12", [stretch, walk(true)], []);
+    assertEqual(DayExtras.kind(day), "cardio");
+    assertEqual(DayExtras.title(day), "Cardio");
+    assertEqual(DayExtras.figure(day)?.machine, "inclineWalk");
+    assertTrue(!DayExtras.isDone(day));
+    const stretching = ActivityPlan.extras("2026-12-18", "2026-12-12", [stretch], []);
+    assertEqual(DayExtras.title(stretching), "Stretching");
+  });
+
+  test("testADayGoneByCountsOnlyWhatWasLogged", () => {
+    const plans = [walk(true)];
+    assertTrue(DayExtras.isEmpty(ActivityPlan.extras("2026-12-11", "2026-12-12", plans, [])), "planned, not done: nothing to show");
+    const stretched = DayActivity.make({ date: "2026-12-11", kind: "stretch", minutes: 10, loggedAt: now });
+    const day = ActivityPlan.extras("2026-12-11", "2026-12-12", plans, [stretched]);
+    assertEqual(DayExtras.kind(day), "stretch");
+    assertTrue(DayExtras.isDone(day));
+    assertEqual(DayExtras.parts(day), ["Stretching 10 min"]);
+  });
+
+  test("testAWarmUpBelongsToItsWorkout", () => {
+    const warmup = DayActivity.make({ date: "2026-12-11", kind: "warmup", minutes: 6, loggedAt: now });
+    assertNil(DayExtras.kind(ActivityPlan.extras("2026-12-11", "2026-12-11", [], [warmup])));
+  });
+
+  test("testWhatIsDoneComesFirstAndTheDayIsDoneOnceNothingIsLeft", () => {
+    const stretch = ActivityPlan.make({ id: "s", date: "2026-12-11", weekly: false, kind: "stretch", minutes: 15, createdAt: later(60) });
+    const walked = ActivityPlan.activity(walk(false), "2026-12-11");
+    const day = ActivityPlan.extras("2026-12-11", "2026-12-11", [walk(false), stretch], [walked]);
+    assertEqual(DayExtras.parts(day), ["Incline walk 30 min", "Stretching 15 min"]);
+    assertTrue(!DayExtras.isDone(day));
+    const both = ActivityPlan.extras("2026-12-11", "2026-12-11", [walk(false)], [walked]);
+    assertTrue(DayExtras.isDone(both));
   });
 
   // MARK: Kept with the account

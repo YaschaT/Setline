@@ -22,7 +22,7 @@ import type { ActiveSessionSnapshot } from "../core/Domain/ActiveSession";
 import { ActiveSessionSnapshot as ActiveSessionSnapshotNS } from "../core/Domain/ActiveSession";
 import { CustomWorkout, CustomWorkout_Item } from "../core/Domain/CustomWorkout";
 import { DayActivity } from "../core/Domain/DayActivity";
-import { ActivityPlan, type ActivityPlan_OnDay } from "../core/Domain/ActivityPlan";
+import { ActivityPlan, DayExtras, type ActivityPlan_DayExtras, type ActivityPlan_OnDay } from "../core/Domain/ActivityPlan";
 import { PainFlag, PainRegion } from "../core/Domain/PainFlag";
 import type { LoadTag } from "../core/Domain/ExerciseAttributes";
 import { ProgramReplacement, CustomExercise as CustomExerciseNS, type CustomExercise } from "../core/Domain/Substitution";
@@ -1059,7 +1059,11 @@ export class AppState {
     this.changed();
   }
 
-  /** Planned days of the last two weeks that passed with nothing logged and were not answered yet, newest first. */
+  /**
+   * Planned days of the last two weeks that passed with nothing logged and were not answered yet, newest first.
+   * Workout days gone by without a log — but not the ones spent on cardio or stretching instead: those weren't
+   * skipped.
+   */
   get missedDays(): AgendaDay[] {
     return Agenda.missed({
       plan: this.schedulePlan,
@@ -1067,7 +1071,7 @@ export class AppState {
       sessions: this.sessions,
       deload: this.activeDeload,
       dismissed: this.answeredMissed,
-    });
+    }).filter((day) => this.dayExtras(day.key).logged.length === 0);
   }
 
   /** Records changes the user made outside a workout. */
@@ -1168,6 +1172,29 @@ export class AppState {
   /** A date's plans, each with what was logged for it. */
   plannedActivities(dateKey: string): ActivityPlan_OnDay[] {
     return ActivityPlan.onDay(dateKey, this.activityPlans, this.dayActivities);
+  }
+
+  /** What a date holds besides lifting: what makes a day without a workout a cardio day or a stretching day. */
+  dayExtras(dateKey: string): ActivityPlan_DayExtras {
+    return ActivityPlan.extras(dateKey, Schedule.dateKey(new Date()), this.activityPlans, this.dayActivities);
+  }
+
+  /**
+   * A day without lifting that holds cardio or stretching: a rest day with them, or a workout day gone by on which
+   * only they were done. Such a day reads as a cardio or stretching day on the strip and in the agenda, never as
+   * skipped. Undefined for every other day.
+   */
+  activityDay(day: AgendaDay): ActivityPlan_DayExtras | undefined {
+    const extras = this.dayExtras(day.key);
+    if (DayExtras.kind(extras) === undefined) return undefined;
+    switch (day.content.kind) {
+      case "rest":
+        return extras;
+      case "missed":
+        return !day.isToday && extras.logged.length > 0 ? extras : undefined;
+      default:
+        return undefined;
+    }
   }
 
   // MARK: - Saved meals
