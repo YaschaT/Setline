@@ -49,6 +49,8 @@ struct NutritionHomeView: View {
         case targets
         case plan
         case history
+        /// A month's summary for a dietitian, by its first day.
+        case monthReport(Date)
         /// A meal idea, at the servings and for the meal it was offered for.
         case recipe(Recipe, servings: Double, meal: Meal)
 
@@ -60,6 +62,7 @@ struct NutritionHomeView: View {
             case .targets: return "targets"
             case .plan: return "plan"
             case .history: return "history"
+            case .monthReport(let month): return "month-\(month.timeIntervalSince1970)"
             }
         }
     }
@@ -73,6 +76,8 @@ struct NutritionHomeView: View {
     @AppStorage(NutritionReminders.mealsKey) private var mealReminders = false
     /// The offer to switch reminders on, once answered, isn't made again.
     @AppStorage("setline.reminders.offered") private var remindersOffered = false
+    /// The last month whose summary was offered and answered, as "2026-11".
+    @AppStorage("setline.monthReport.offered") private var monthOffered = ""
     @State private var remindersDenied = false
 
     struct Toast: Identifiable {
@@ -228,6 +233,67 @@ struct NutritionHomeView: View {
         }
     }
 
+    /// The month just over, ready for a dietitian: offered in the first
+    /// week of the next one, once, while that month has food logged. It is
+    /// always in History afterwards, and the card says so.
+    @ViewBuilder
+    private var monthOffer: some View {
+        let calendar = Calendar.current
+        if isToday, calendar.component(.day, from: now) <= Self.monthOfferDays,
+           let last = calendar.date(byAdding: .month, value: -1, to: now) {
+            let key = String(Schedule.dateKey(last).prefix(7))
+            if monthOffered != key, app.nutritionEntries.contains(where: { $0.date.hasPrefix(key) }) {
+                let name = last.formatted(.dateTime.month(.wide))
+                HStack(alignment: .top, spacing: SL.Space.s3) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(SL.Ink.secondary)
+                        .frame(width: 22)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: SL.Space.s2) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Your \(name) summary is ready")
+                                .slBody(SL.Weight.semibold)
+                                .foregroundStyle(SL.Ink.primary)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Your daily averages, week by week, and how the month went — to share with your dietitian. Always in History.")
+                                .slMeta()
+                                .foregroundStyle(SL.Ink.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        HStack(spacing: SL.Space.s2) {
+                            Button {
+                                monthOffered = key
+                                sheet = .monthReport(last)
+                            } label: {
+                                Text("Open")
+                                    .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+                                    .foregroundStyle(SL.Ink.primary)
+                                    .padding(.horizontal, SL.Space.s4)
+                                    .frame(minHeight: 36)
+                                    .background(Capsule().fill(SL.Surface.raised2))
+                            }
+                            .buttonStyle(SLPressStyle(scale: 0.94))
+                            .accessibilityLabel("Open your \(name) summary")
+                            Button("Not now") { monthOffered = key }
+                                .font(.sl(SL.TypeSize.body, SL.Weight.medium))
+                                .foregroundStyle(SL.Ink.secondary)
+                                .frame(minHeight: 36)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, SL.Space.s3)
+                .padding(.horizontal, SL.Space.s4)
+                .slListCard(radius: SL.Radius.xl)
+            }
+        }
+    }
+
+    /// How many days into a month last month's summary is offered.
+    private static let monthOfferDays = 7
+
     /// Weight, goal and whether the eating fits it: where people look for it.
     /// Read again whenever the plan sheet closes.
     @State private var planRevision = 0
@@ -256,6 +322,7 @@ struct NutritionHomeView: View {
                     AnyView(mealNudge)
                     AnyView(mealsSection)
                     AnyView(remindersOffer)
+                    AnyView(monthOffer)
                     AnyView(mealIdeasSection)
                     AnyView(ideasSection)
                     AnyView(weekSection)
@@ -346,6 +413,8 @@ struct NutritionHomeView: View {
                     sheet = nil
                 })
                 .presentationDragIndicator(.visible)
+            case .monthReport(let month):
+                MonthReportSheet(month: month, onClose: { sheet = nil })
             case .history:
                 FoodHistorySheet(onOpen: { key in
                     sheet = nil
@@ -368,6 +437,13 @@ struct NutritionHomeView: View {
             #if DEBUG
             if ProcessInfo.processInfo.arguments.contains("-SetlineAddFood") { sheet = .add(likely) }
             if ProcessInfo.processInfo.arguments.contains("-SetlineFoodHistory") { sheet = .history }
+            // `-SetlineMonthReport 1` opens last month's summary; 0 this month's.
+            let arguments = ProcessInfo.processInfo.arguments
+            if let flag = arguments.firstIndex(of: "-SetlineMonthReport"), arguments.indices.contains(flag + 1),
+               let back = Int(arguments[flag + 1]),
+               let month = Calendar.current.date(byAdding: .month, value: -back, to: now) {
+                sheet = .monthReport(month)
+            }
             #endif
         }
         .onChange(of: scenePhase) { _, phase in
@@ -1094,7 +1170,9 @@ struct NutritionHomeView: View {
 
     // MARK: - The week
 
-    private var history: NutritionHistory { app.nutritionHistory(days: Self.daysBack, before: now) }
+    /// A week further back than the strip, so its oldest week has seven
+    /// days before it to be compared with.
+    private var history: NutritionHistory { app.nutritionHistory(days: Self.daysBack + 7, before: now) }
 
     /// Pages of seven days back, as far as the history reaches.
     private static let weekPages = 5
@@ -1113,21 +1191,23 @@ struct NutritionHomeView: View {
     /// The days the page shows, oldest first. The first page is the last
     /// seven days with today on the right; each page before it is the seven
     /// days before that.
-    private func weekDays(_ history: NutritionHistory) -> (days: [WeekDay], past: NutritionHistory) {
+    private func weekDays(_ history: NutritionHistory) -> (days: [WeekDay], past: NutritionHistory, earlier: NutritionHistory) {
         let skip = weekPage == 0 ? 0 : 6 + (weekPage - 1) * 7
-        let past = history.window(skipping: skip, count: weekPage == 0 ? 6 : 7)
+        let count = weekPage == 0 ? 6 : 7
+        let past = history.window(skipping: skip, count: count)
+        let earlier = history.window(skipping: skip + count, count: 7)
         var days = past.days.reversed().map { WeekDay(key: $0.id, date: $0.date, summary: $0.summary, fit: $0.kcalFit) }
         if weekPage == 0 {
             let fit = NutritionHistory.fit(calories: day.calories, target: day.targets?.calories,
                                            isLogged: !day.entries.isEmpty, judgesCompleteness: false)
             days.append(WeekDay(key: nil, date: now, summary: day, fit: fit))
         }
-        return (days, past)
+        return (days, past, earlier)
     }
 
     private var weekTitle: String {
         guard weekPage > 0 else { return "Last 7 days" }
-        let (days, _) = weekDays(history)
+        let (days, _, _) = weekDays(history)
         guard let first = days.first?.date, let last = days.last?.date else { return "Earlier" }
         let sameMonth = Calendar.current.isDate(first, equalTo: last, toGranularity: .month)
         return sameMonth
@@ -1159,6 +1239,9 @@ struct NutritionHomeView: View {
             VStack(alignment: .leading, spacing: SL.Space.s4) {
                 weekSummary(page.past)
                 weekChart(page.days, target: history.calorieTarget)
+                if let macros = MacroWeek.make(week: page.past, before: page.earlier, targets: app.targets) {
+                    weekMacros(macros)
+                }
             }
             .padding(SL.Space.s4)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1411,6 +1494,103 @@ struct NutritionHomeView: View {
         case .over: return "\(kcal) kcal, \(gap) over your goal"
         case .short: return "\(kcal) kcal, \(gap) short of your goal"
         }
+    }
+
+    // MARK: - The week's macros
+
+    /// Protein, carbs and fat over the same complete days as the average
+    /// above: grams a day against the targets, in the hero's three columns,
+    /// each with how it moved on the seven days before. Lime once an
+    /// average is on target, as on the hero; amber only more than a fifth
+    /// over.
+    private func weekMacros(_ week: MacroWeek) -> some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: SL.Space.s3))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: SL.Space.s4))
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
+            SLHairline()
+            layout {
+                ForEach(week.rows) { row in
+                    weekMacroColumn(row)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            if let change = week.calorieChange {
+                Text(Self.changeLine(change))
+                    .slMeta()
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// "Against the 7 days before: +120 kcal a day"
+    private static func changeLine(_ change: Double) -> String {
+        let text = MacroWeek.changeText(change, unit: "kcal")
+        return text == "Same" ? "Against the 7 days before: the same kcal a day" : "Against the 7 days before: \(text) a day"
+    }
+
+    private func weekMacroColumn(_ row: MacroWeek.Row) -> some View {
+        let average = app.display.whole(Decimal(row.average.rounded()))
+        let target = app.display.whole(Decimal(row.target))
+        let fill: Color = {
+            switch row.fit {
+            case .onTarget: return SL.Signal.action
+            case .over(let meaningful): return meaningful ? SL.Signal.attention : SL.Ink.primary
+            default: return SL.Ink.primary
+            }
+        }()
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(row.macro.label)
+                .slMeta()
+                .foregroundStyle(SL.Ink.secondary)
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(average)
+                    .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
+                    .foregroundStyle(SL.Ink.primary)
+                Text(row.target > 0 ? "/\(target) g" : "g")
+                    .slMeta()
+                    .foregroundStyle(SL.Ink.secondary)
+            }
+            .monospacedDigit()
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            if row.target > 0 {
+                SLBar(fraction: min(1, row.average / row.target), height: 4, fill: fill)
+                    .padding(.top, 2)
+            }
+            if let change = row.change {
+                Text(MacroWeek.changeText(change, unit: "g"))
+                    .font(.sl(SL.TypeSize.micro, SL.Weight.semibold))
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenMacro(row))
+    }
+
+    private func spokenMacro(_ row: MacroWeek.Row) -> String {
+        let average = app.display.whole(Decimal(row.average.rounded()))
+        var words = row.target > 0
+            ? "\(row.macro.label), \(average) of \(app.display.whole(Decimal(row.target))) grams a day"
+            : "\(row.macro.label), \(average) grams a day"
+        let gap = app.display.whole(Decimal(abs(row.average - row.target).rounded()))
+        switch row.fit {
+        case .onTarget: words += ", on target"
+        case .over: words += ", \(gap) over target"
+        case .under: words += ", \(gap) under target"
+        case nil: break
+        }
+        if let change = row.change {
+            let grams = Int(abs(change.rounded()))
+            words += grams == 0 ? ", the same as the 7 days before"
+                : ", \(grams) \(change > 0 ? "more" : "less") than the 7 days before"
+        }
+        return words
     }
 
     private func flagChip(_ text: String, ink: Color) -> some View {

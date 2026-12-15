@@ -285,10 +285,64 @@ enum DemoData {
             .init(day: 6, meal: "Avondeten", name: "Pizza", calories: 1150, protein: 45, carbs: 120, fat: 50, amount: 1, unit: "stuk", hour: 20, minute: 0),
             .init(day: 6, meal: "Snack", name: "Protein bar", calories: 230, protein: 20, carbs: 22, fat: 8, amount: 1, unit: "stuk", hour: 16, minute: 0),
         ]
+        // Six more weeks before those, so a week has one to compare with and
+        // last month has a summary: five kinds of day near the targets in
+        // turn, every ninth day empty and every eleventh breakfast only.
+        typealias Item = (meal: String, name: String, calories: Double, protein: Double, carbs: Double, fat: Double,
+                          amount: Double, unit: String, hour: Int, minute: Int)
+        let breakfast: [Item] = [
+            ("Ontbijt", "Oatmeal", 375, 15, 60, 12, 100, "g", 7, 40),
+            ("Ontbijt", "Low-fat quark", 145, 26, 10, 1, 250, "g", 7, 40),
+        ]
+        let kinds: [[Item]] = [
+            breakfast + [
+                ("Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 12, 45),
+                ("Avondeten", "Chicken breast", 290, 62, 0, 6, 180, "g", 19, 10),
+                ("Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 10),
+                ("Avondeten", "Broccoli", 60, 5, 7, 1, 200, "g", 19, 10),
+                ("Snack", "Peanut butter toast", 400, 14, 34, 22, 2, "sneden", 16, 15),
+            ],
+            [
+                ("Ontbijt", "Greek yogurt", 300, 25, 18, 10, 250, "g", 8, 30),
+                ("Lunch", "Pasta bolognese", 820, 38, 98, 28, 400, "g", 12, 30),
+                ("Avondeten", "Salmon", 415, 40, 0, 26, 200, "g", 19, 0),
+                ("Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 0),
+                ("Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0),
+                ("Snack", "Whey", 120, 26, 3, 2, 30, "g", 21, 0),
+            ],
+            breakfast + [
+                ("Lunch", "Wholegrain sandwich", 170, 9, 30, 4, 2, "sneden", 12, 50),
+                ("Lunch", "Cheese", 100, 9, 1, 12, 30, "g", 12, 50),
+                ("Avondeten", "Steak with potatoes", 980, 58, 70, 44, 450, "g", 19, 30),
+                ("Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 20),
+                ("Snack", "Banana", 190, 3, 27, 1, 1, "stuk", 16, 20),
+            ],
+            [
+                ("Ontbijt", "Greek yogurt", 300, 25, 18, 10, 250, "g", 9, 0),
+                ("Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 13, 0),
+                ("Avondeten", "Pizza", 1150, 45, 120, 50, 1, "stuk", 20, 0),
+                ("Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 30),
+            ],
+            breakfast + [
+                ("Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 12, 40),
+                ("Avondeten", "Salmon", 415, 40, 0, 26, 200, "g", 19, 15),
+                ("Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 15),
+                ("Avondeten", "Broccoli", 60, 5, 7, 1, 200, "g", 19, 15),
+                ("Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0),
+            ],
+        ]
+        let earlier: [DemoFood] = (7...49).flatMap { day -> [DemoFood] in
+            if day % 9 == 0 { return [] }
+            let items = day % 11 == 0 ? breakfast : kinds[day % 5]
+            return items.map {
+                DemoFood(day: day, meal: $0.meal, name: $0.name, calories: $0.calories, protein: $0.protein, carbs: $0.carbs,
+                         fat: $0.fat, amount: $0.amount, unit: $0.unit, hour: $0.hour, minute: $0.minute)
+            }
+        }
         // `-SetlineEmptyDay` keeps the history and leaves today blank, which is
         // the one state the fabricated day cannot otherwise show (42b).
         let blankToday = ProcessInfo.processInfo.arguments.contains("-SetlineEmptyDay")
-        let nutritionEntries = food.filter { !blankToday || $0.day > 0 }.enumerated().map { index, item -> JSONValue in
+        let nutritionEntries = (food + earlier).filter { !blankToday || $0.day > 0 }.enumerated().map { index, item -> JSONValue in
             let midnight = calendar.startOfDay(for: calendar.date(byAdding: .day, value: -item.day, to: Date())!)
             let when = calendar.date(byAdding: .minute, value: item.hour * 60 + item.minute, to: midnight)!
             return .object([

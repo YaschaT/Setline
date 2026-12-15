@@ -296,10 +296,64 @@ export const DemoData = {
       f(6, "Avondeten", "Pizza", 1150, 45, 120, 50, 1, "stuk", 20, 0),
       f(6, "Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0),
     ];
+    // Six more weeks before those, so a week has one to compare with and
+    // last month has a summary: five kinds of day near the targets in turn,
+    // every ninth day empty and every eleventh breakfast only.
+    type Item = [meal: string, name: string, calories: number, protein: number, carbs: number, fat: number, amount: number, unit: string, hour: number, minute: number];
+    const breakfast: Item[] = [
+      ["Ontbijt", "Oatmeal", 375, 15, 60, 12, 100, "g", 7, 40],
+      ["Ontbijt", "Low-fat quark", 145, 26, 10, 1, 250, "g", 7, 40],
+    ];
+    const kinds: Item[][] = [
+      [
+        ...breakfast,
+        ["Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 12, 45],
+        ["Avondeten", "Chicken breast", 290, 62, 0, 6, 180, "g", 19, 10],
+        ["Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 10],
+        ["Avondeten", "Broccoli", 60, 5, 7, 1, 200, "g", 19, 10],
+        ["Snack", "Peanut butter toast", 400, 14, 34, 22, 2, "sneden", 16, 15],
+      ],
+      [
+        ["Ontbijt", "Greek yogurt", 300, 25, 18, 10, 250, "g", 8, 30],
+        ["Lunch", "Pasta bolognese", 820, 38, 98, 28, 400, "g", 12, 30],
+        ["Avondeten", "Salmon", 415, 40, 0, 26, 200, "g", 19, 0],
+        ["Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 0],
+        ["Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0],
+        ["Snack", "Whey", 120, 26, 3, 2, 30, "g", 21, 0],
+      ],
+      [
+        ...breakfast,
+        ["Lunch", "Wholegrain sandwich", 170, 9, 30, 4, 2, "sneden", 12, 50],
+        ["Lunch", "Cheese", 100, 9, 1, 12, 30, "g", 12, 50],
+        ["Avondeten", "Steak with potatoes", 980, 58, 70, 44, 450, "g", 19, 30],
+        ["Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 20],
+        ["Snack", "Banana", 190, 3, 27, 1, 1, "stuk", 16, 20],
+      ],
+      [
+        ["Ontbijt", "Greek yogurt", 300, 25, 18, 10, 250, "g", 9, 0],
+        ["Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 13, 0],
+        ["Avondeten", "Pizza", 1150, 45, 120, 50, 1, "stuk", 20, 0],
+        ["Snack", "Whey", 120, 26, 3, 2, 30, "g", 16, 30],
+      ],
+      [
+        ...breakfast,
+        ["Lunch", "Chicken wrap", 610, 42, 58, 22, 1, "stuk", 12, 40],
+        ["Avondeten", "Salmon", 415, 40, 0, 26, 200, "g", 19, 15],
+        ["Avondeten", "Rice, cooked", 390, 8, 86, 1, 250, "g", 19, 15],
+        ["Avondeten", "Broccoli", 60, 5, 7, 1, 200, "g", 19, 15],
+        ["Snack", "Protein bar", 230, 20, 22, 8, 1, "stuk", 16, 0],
+      ],
+    ];
+    const earlier: DemoFood[] = [];
+    for (let day = 7; day <= 49; day++) {
+      if (day % 9 === 0) continue;
+      const items = day % 11 === 0 ? breakfast : kinds[day % 5];
+      for (const item of items) earlier.push(f(day, ...item));
+    }
     // `emptyDay` keeps the history and leaves today blank, which is the one
     // state the fabricated day cannot otherwise show (42b).
     const blankToday = flag("emptyDay");
-    const nutritionEntries = food
+    const nutritionEntries = [...food, ...earlier]
       .filter((item) => !blankToday || item.day > 0)
       .map((item, index): JSONValue => {
         const midnight = startOfDay(addDays(now, -item.day));

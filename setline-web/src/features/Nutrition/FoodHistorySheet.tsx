@@ -11,7 +11,7 @@
 // legend brings that back.
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { SL, slFont, slNumerals } from "../../design/tokens";
-import { HStack, Spacer, Text, VStack, useAppStorage } from "../../design/swiftui";
+import { HStack, Sheet, Spacer, Text, VStack, useAppStorage } from "../../design/swiftui";
 import { colorOpacity } from "../../design/SetlineTokens";
 import { useReduceMotion } from "../../design/support";
 import { SFSymbol } from "../../design/SFSymbol";
@@ -27,6 +27,7 @@ import { Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutr
 import { NutritionHistory, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
 import { addDays, addMonths, formatEnUS, isSameDay, mondayIndex } from "../../core/Support/calendar";
 import { rounded } from "../../core/Support/swift";
+import { MonthReportSheet } from "./MonthReportSheet";
 
 /** A day of the month with food on it. */
 interface LoggedDay {
@@ -103,6 +104,10 @@ export function FoodHistorySheet({ onOpen, onClose }: {
   const [scrollTo, setScrollTo] = useState<{ key: string } | undefined>(undefined);
   /** Whether "How to read your history" has been put away. */
   const [introSeen, setIntroSeen] = useAppStorage<boolean>("setline.history.introSeen", false);
+  /** The month whose summary for a dietitian is open. */
+  const [report, setReport] = useState<Date | undefined>(undefined);
+  /** The summary on screen, kept through its exit so it does not empty as it slides away. */
+  const [lastReport, setLastReport] = useState<Date | undefined>(undefined);
 
   const target = app.targets?.calories ?? 0;
   const hasGoal = target > 0;
@@ -408,6 +413,37 @@ export function FoodHistorySheet({ onOpen, onClose }: {
 
   const step = (months: number) => setMonth((m) => firstOfMonth(addMonths(m, months)));
 
+  /** The month to take to a dietitian: its averages, its weeks and a verdict, ready to share. The month running so far, too. */
+  const reportLink = (() => {
+    const current = month.getTime() === thisMonth.getTime();
+    return (
+      <SLPress
+        scale={0.98}
+        aria-label={`Summary for your dietitian. ${current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict"}`}
+        onPress={() => {
+          setReport(month);
+          setLastReport(month);
+        }}
+        style={{ alignSelf: "stretch", display: "flex" }}
+      >
+        <HStack spacing={SL.Space.s3} style={{ flex: "1 1 auto", minWidth: 0, padding: SL.Space.s3, borderRadius: SL.Radius.md, background: SL.Surface.raised2, textAlign: "left" }}>
+          <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center" }}>
+            <SFSymbol name="doc.text" size={15} weight={600} color={SL.Ink.secondary} />
+          </span>
+          <VStack alignment="leading" spacing={1} style={{ flex: "1 1 0", minWidth: 0 }}>
+            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+              Summary for your dietitian
+            </Text>
+            <Text {...slMeta()} color={SL.Ink.secondary}>
+              {current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict"}
+            </Text>
+          </VStack>
+          <SLGlyph name="chevronRight" size={11} color={SL.Ink.tertiary} />
+        </HStack>
+      </SLPress>
+    );
+  })();
+
   const monthCard = (
     <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", alignItems: "stretch", padding: `${SL.Space.s2}px ${SL.Space.s4}px ${SL.Space.s4}px`, ...well }}>
       <HStack spacing={SL.Space.s1} style={{ minHeight: SL.Space.hitMin, flexWrap: "wrap" }}>
@@ -433,6 +469,7 @@ export function FoodHistorySheet({ onOpen, onClose }: {
       {hasGoal && introSeen && legend}
       <SLHairline />
       {monthSummary}
+      {days.length > 0 && reportLink}
     </VStack>
   );
 
@@ -634,6 +671,9 @@ export function FoodHistorySheet({ onOpen, onClose }: {
         {monthCard}
         {days.length === 0 ? emptyMonth : dayList}
       </VStack>
+      <Sheet isPresented={report !== undefined} onDismiss={() => setReport(undefined)}>
+        {lastReport !== undefined && <MonthReportSheet key={lastReport.getTime()} month={lastReport} onClose={() => setReport(undefined)} />}
+      </Sheet>
     </SLSheet>
   );
 }

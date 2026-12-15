@@ -33,15 +33,17 @@ import { MealIdeas, MealIdeas_Kind, type MealIdeas_Idea, type MealIdeas_Suggesti
 import { Recipe } from "../../core/Nutrition/Recipes";
 import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { NutritionHistory, NutritionHistory_Day, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
+import { MacroWeek, MacroWeek_Row } from "../../core/Nutrition/NutritionReport";
 import { GoalCheck, MealWindow, WeightGoal } from "../../core/Progress/WeightGoal";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
-import { addDays, daysBetween, formatEnUS } from "../../core/Support/calendar";
+import { addDays, addMonths, daysBetween, formatEnUS } from "../../core/Support/calendar";
 import { deepEqual, rounded, uuid } from "../../core/Support/swift";
 import { GoalCheckCard, GoalPreference, NutritionReminders } from "../Progress/GoalViews";
 import { TargetsSheet } from "../Account/TargetsSheet";
 import { AddFoodSheet } from "./AddFoodSheet";
 import { FoodEntrySheet } from "./FoodEntrySheet";
 import { FoodHistorySheet } from "./FoodHistorySheet";
+import { MonthReportSheet } from "./MonthReportSheet";
 import { BodyProfilePreference, NutritionPlan, NutritionPlanCard, NutritionPlanSheet } from "./PlanViews";
 import { savedMealFromRecipe } from "./MealBuilder";
 import { RecipePhoto, RecipeSheet } from "./RecipeViews";
@@ -53,6 +55,8 @@ export type NutritionHomeView_Sheet =
   | { kind: "targets" }
   | { kind: "plan" }
   | { kind: "history" }
+  /** A month's summary for a dietitian, by its first day. */
+  | { kind: "monthReport"; value: Date }
   /** A meal idea, at the servings and for the meal it was offered for. */
   | { kind: "recipe"; value: Recipe; servings: number; meal: Meal };
 
@@ -69,6 +73,8 @@ const sheetID = (s: NutritionHomeView_Sheet | undefined): string | undefined => 
       return "plan";
     case "history":
       return "history";
+    case "monthReport":
+      return `month-${s.value.getTime() / 1000}`;
     case "recipe":
       return `recipe-${s.value.id}`;
   }
@@ -137,6 +143,8 @@ const foodID = (moment: Date) => `food-${Math.trunc(moment.getTime())}`;
 const daysBack = 35;
 /** Pages of seven days back, as far as the history reaches. */
 const weekPages = 5;
+/** How many days into a month last month's summary is offered. */
+const monthOfferDays = 7;
 const chartHeight = 64;
 const chartLabel = 14;
 
@@ -189,6 +197,8 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   /** The offer to switch reminders on, once answered, isn't made again. */
   const [remindersOffered, setRemindersOffered] = useAppStorage<boolean>("setline.reminders.offered", false);
   const [remindersDenied, setRemindersDenied] = useState(false);
+  /** The last month whose summary was offered and answered, as "2026-11". */
+  const [monthOffered, setMonthOffered] = useAppStorage<string>("setline.monthReport.offered", "");
   /** A held row's menu (`.contextMenu`). */
   const [menuEntry, setMenuEntry] = useState<NutritionEntry | undefined>(undefined);
   /** Which seven days the week card shows: 0 is the last seven, 1 the seven before, … */
@@ -198,8 +208,8 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
 
   const day: NutritionDay = app.nutrition({ on: now });
   const sections = NutritionDay.sections(day);
-  /** Five weeks back, for the week card. */
-  const history: NutritionHistory = app.nutritionHistory({ days: daysBack, before: now });
+  /** Five weeks back, for the week card, and a week further, so its oldest week has seven days before it to be compared with. */
+  const history: NutritionHistory = app.nutritionHistory({ days: daysBack + 7, before: now });
   const isToday = diaryDay === undefined;
   /** The picked earlier day, when one is picked. */
   const shownPast: NutritionHistory_Day | undefined = (() => {
@@ -471,6 +481,49 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
       );
     }
     return null;
+  })();
+
+  /**
+   * The month just over, ready for a dietitian: offered in the first week of
+   * the next one, once, while that month has food logged. It is always in
+   * History afterwards, and the card says so.
+   */
+  const monthOffer = (() => {
+    if (!isToday || now.getDate() > monthOfferDays) return null;
+    const last = addMonths(now, -1);
+    const key = Schedule.dateKey(last).slice(0, 7);
+    if (monthOffered === key || !app.nutritionEntries.some((e) => e.date.startsWith(key))) return null;
+    const name = formatEnUS(last, "MMMM");
+    return (
+      <HStack alignment="top" spacing={SL.Space.s3} style={nudgeCard}>
+        <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center", paddingTop: 2 }}>
+          <SFSymbol name="doc.text" size={15} weight={600} color={SL.Ink.secondary} />
+        </span>
+        <VStack alignment="leading" spacing={SL.Space.s2} style={{ flex: "0 1 auto", minWidth: 0 }}>
+          <VStack alignment="leading" spacing={1}>
+            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+              {`Your ${name} summary is ready`}
+            </Text>
+            <Text {...slMeta()} color={SL.Ink.secondary}>
+              Your daily averages, week by week, and how the month went — to share with your dietitian. Always in History.
+            </Text>
+          </VStack>
+          <HStack spacing={SL.Space.s2}>
+            {logPill("Open", () => {
+              setMonthOffered(key);
+              setSheet({ kind: "monthReport", value: last });
+            }, `Open your ${name} summary`)}
+            <Pressable
+              onPress={() => setMonthOffered(key)}
+              style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: 36, background: "transparent" }}
+            >
+              Not now
+            </Pressable>
+          </HStack>
+        </VStack>
+        <Spacer minLength={0} />
+      </HStack>
+    );
   })();
 
   /** Weight, goal and whether the eating fits it: where people look for it. */
@@ -1069,9 +1122,11 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   // MARK: - The week
 
   /** The days the page shows, oldest first. The first page is the last seven days with today on the right; each page before it is the seven days before that. */
-  const weekDays = (h: NutritionHistory): { days: WeekDay[]; past: NutritionHistory } => {
+  const weekDays = (h: NutritionHistory): { days: WeekDay[]; past: NutritionHistory; earlier: NutritionHistory } => {
     const skip = weekPage === 0 ? 0 : 6 + (weekPage - 1) * 7;
-    const past = NutritionHistory.window(h, { skipping: skip, count: weekPage === 0 ? 6 : 7 });
+    const count = weekPage === 0 ? 6 : 7;
+    const past = NutritionHistory.window(h, { skipping: skip, count });
+    const earlier = NutritionHistory.window(h, { skipping: skip + count, count: 7 });
     const days: WeekDay[] = [...past.days].reverse().map((d) => ({
       key: NutritionHistory_Day.id(d), date: d.date, summary: d.summary, fit: NutritionHistory_Day.kcalFit(d),
     }));
@@ -1083,7 +1138,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
         fit: NutritionHistory.fit({ calories: day.calories, target: day.targets?.calories, isLogged: day.entries.length > 0, judgesCompleteness: false }),
       });
     }
-    return { days, past };
+    return { days, past, earlier };
   };
 
   /** Opens a day in the card on top, and goes up to it. */
@@ -1290,6 +1345,77 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     );
   };
 
+  // MARK: - The week's macros
+
+  /** "Against the 7 days before: +120 kcal a day" */
+  const changeLine = (change: number): string => {
+    const text = MacroWeek.changeText(change, { unit: "kcal" });
+    return text === "Same" ? "Against the 7 days before: the same kcal a day" : `Against the 7 days before: ${text} a day`;
+  };
+
+  const spokenMacro = (row: MacroWeek_Row): string => {
+    const average = whole(rounded(row.average));
+    let words = row.target > 0
+      ? `${Macro.label(row.macro)}, ${average} of ${whole(row.target)} grams a day`
+      : `${Macro.label(row.macro)}, ${average} grams a day`;
+    const gap = whole(rounded(Math.abs(row.average - row.target)));
+    if (row.fit?.kind === "onTarget") words += ", on target";
+    else if (row.fit?.kind === "over") words += `, ${gap} over target`;
+    else if (row.fit?.kind === "under") words += `, ${gap} under target`;
+    if (row.change !== undefined) {
+      const grams = Math.trunc(Math.abs(rounded(row.change)));
+      words += grams === 0 ? ", the same as the 7 days before" : `, ${grams} ${row.change > 0 ? "more" : "less"} than the 7 days before`;
+    }
+    return words;
+  };
+
+  const weekMacroColumn = (row: MacroWeek_Row) => {
+    const fill = row.fit?.kind === "onTarget"
+      ? SL.Signal.action
+      : row.fit?.kind === "over" && row.fit.meaningful ? SL.Signal.attention : SL.Ink.primary;
+    return (
+      <VStack key={row.macro} alignment="leading" spacing={4} role="group" aria-label={spokenMacro(row)} style={{ flex: "1 1 0", minWidth: 0 }}>
+        <Text {...slMeta()} color={SL.Ink.secondary} lineLimit={1}>
+          {Macro.label(row.macro)}
+        </Text>
+        <HStack alignment="firstTextBaseline" spacing={2} style={{ ...slNumerals, whiteSpace: "nowrap", maxWidth: "100%" }}>
+          <Text size={SL.TypeSize.lead} weight={SL.Weight.semibold} color={SL.Ink.primary} numerals lineLimit={1} minimumScaleFactor={0.7}>
+            {whole(rounded(row.average))}
+          </Text>
+          <Text {...slMeta()} color={SL.Ink.secondary} numerals lineLimit={1} minimumScaleFactor={0.7} style={{ whiteSpace: "pre" }}>
+            {row.target > 0 ? `/${whole(row.target)} g` : "g"}
+          </Text>
+        </HStack>
+        {row.target > 0 && <SLBar fraction={Math.min(1, row.average / row.target)} height={4} fill={fill} style={{ marginTop: 2, alignSelf: "stretch" }} />}
+        {row.change !== undefined && (
+          <Text size={SL.TypeSize.micro} weight={SL.Weight.semibold} numerals color={SL.Ink.secondary} lineLimit={1}>
+            {MacroWeek.changeText(row.change, { unit: "g" })}
+          </Text>
+        )}
+      </VStack>
+    );
+  };
+
+  /**
+   * Protein, carbs and fat over the same complete days as the average above:
+   * grams a day against the targets, in the hero's three columns, each with
+   * how it moved on the seven days before. Lime once an average is on target,
+   * as on the hero; amber only more than a fifth over.
+   */
+  const weekMacros = (week: MacroWeek) => (
+    <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch" }}>
+      <SLHairline />
+      <HStack alignment="top" spacing={SL.Space.s4} style={{ alignSelf: "stretch" }}>
+        {week.rows.map(weekMacroColumn)}
+      </HStack>
+      {week.calorieChange !== undefined && (
+        <Text {...slMeta()} numerals color={SL.Ink.tertiary}>
+          {changeLine(week.calorieChange)}
+        </Text>
+      )}
+    </VStack>
+  );
+
   /**
    * The last seven days, rolling — not the calendar week. What leads is the
    * average of the complete days against the target; under it a bar for each
@@ -1320,6 +1446,10 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
         <VStack alignment="leading" spacing={SL.Space.s4} style={{ alignSelf: "stretch", padding: SL.Space.s4, ...slListCard({ radius: SL.Radius.xl }) }}>
           {weekSummary(page.past)}
           {weekChart(page.days, history.calorieTarget)}
+          {(() => {
+            const macros = MacroWeek.make({ week: page.past, before: page.earlier, targets: app.targets });
+            return macros !== undefined ? weekMacros(macros) : null;
+          })()}
         </VStack>
       </VStack>
     );
@@ -1644,6 +1774,8 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
       }
       case "plan":
         return <NutritionPlanSheet key="plan" onClose={close} />;
+      case "monthReport":
+        return <MonthReportSheet key={sheetID(presented)} month={presented.value} onClose={close} />;
       case "history":
         return (
           <FoodHistorySheet
@@ -1708,6 +1840,7 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           {mealNudge}
           {mealsSection}
           {remindersOffer}
+          {monthOffer}
           {mealIdeasSection}
           {ideasSection}
           {weekSection}

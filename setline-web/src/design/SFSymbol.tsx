@@ -11,7 +11,7 @@ import {
   Redo2, RefreshCw, RotateCcw, RotateCw, Scale, ScanBarcode, ScanFace, ScanLine, Search, Server, Share, Shield,
   ShieldCheck, SlidersHorizontal, Sparkles, SquareDashed, Star, StarOff, Sunrise, SwitchCamera, TextCursorInput,
   Thermometer, Timer, Trash2, Trees, Triangle, Trophy, Users, Volume2, WifiOff, X, Layers, Fingerprint, Hash,
-  Settings, Utensils, Circle, Calendar, CalendarCheck, ArrowLeftRight, SkipForward, Bandage, Briefcase, Plane, Hourglass, Target, Send, MessagesSquare, ImagePlus, Sun, Carrot, CircleAlert, SquarePen,
+  Settings, Utensils, Circle, Calendar, CalendarCheck, ArrowLeftRight, SkipForward, Bandage, Briefcase, Plane, Hourglass, Target, Send, MessagesSquare, ImagePlus, Sun, Carrot, CircleAlert, SquarePen, FileText,
   type LucideIcon,
 } from "lucide-react";
 
@@ -156,6 +156,7 @@ const MAP: Record<string, LucideIcon> = {
   "sun.max.fill": Sun,
   "sunrise.fill": Sunrise,
   "square.and.pencil": SquarePen,
+  "doc.text": FileText,
 };
 
 /** Filled circles with a mark inside, which SF cuts out of the fill. */

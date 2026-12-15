@@ -27,6 +27,13 @@ struct FoodHistorySheet: View {
     @State private var open: Set<String> = []
     /// Whether "How to read your history" has been put away.
     @AppStorage("setline.history.introSeen") private var introSeen = false
+    /// The month whose summary for a dietitian is open.
+    @State private var report: ReportMonth?
+
+    private struct ReportMonth: Identifiable {
+        let month: Date
+        var id: Date { month }
+    }
 
     /// A day of the month with food on it.
     private struct LoggedDay: Identifiable {
@@ -58,6 +65,9 @@ struct FoodHistorySheet: View {
                     }
                 }
                 .padding(.top, SL.Space.s2)
+            }
+            .sheet(item: $report) { which in
+                MonthReportSheet(month: which.month, onClose: { report = nil })
             }
         }
     }
@@ -129,6 +139,7 @@ struct FoodHistorySheet: View {
             if hasGoal, introSeen { legend(proxy) }
             SLHairline()
             monthSummary(days)
+            if !days.isEmpty { reportLink }
         }
         .padding(.horizontal, SL.Space.s4)
         .padding(.top, SL.Space.s2)
@@ -289,6 +300,42 @@ struct FoodHistorySheet: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(spoken)
+    }
+
+    /// The month to take to a dietitian: its averages, its weeks and a
+    /// verdict, ready to share. The month running so far, too.
+    private var reportLink: some View {
+        let current = month == Self.firstOfMonth(Date())
+        return Button { report = ReportMonth(month: month) } label: {
+            HStack(spacing: SL.Space.s3) {
+                Image(systemName: "doc.text")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(SL.Ink.secondary)
+                    .frame(width: 22)
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Summary for your dietitian")
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict")
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: SL.Space.s2)
+                SLGlyph(name: .chevronRight, size: 11)
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(SL.Space.s3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous).fill(SL.Surface.raised2))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(SLPressStyle(scale: 0.98))
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Opens the month's summary, to share")
     }
 
     /// Only the marks there are: a day a little off has none. A tap brings
