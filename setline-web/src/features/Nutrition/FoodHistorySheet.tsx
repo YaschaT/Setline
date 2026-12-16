@@ -419,7 +419,7 @@ export function FoodHistorySheet({ onOpen, onClose }: {
     return (
       <SLPress
         scale={0.98}
-        aria-label={`Summary for your dietitian. ${current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict"}`}
+        aria-label={`Summary for your dietitian. ${current ? "This month so far: averages, weight and advice" : "Averages, weight and advice for next month"}`}
         onPress={() => {
           setReport(month);
           setLastReport(month);
@@ -435,7 +435,7 @@ export function FoodHistorySheet({ onOpen, onClose }: {
               Summary for your dietitian
             </Text>
             <Text {...slMeta()} color={SL.Ink.secondary}>
-              {current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict"}
+              {current ? "This month so far: averages, weight and advice" : "Averages, weight and advice for next month"}
             </Text>
           </VStack>
           <SLGlyph name="chevronRight" size={11} color={SL.Ink.tertiary} />

@@ -2,18 +2,38 @@ import SwiftUI
 import UIKit
 import SetlineCore
 
+extension MonthReport {
+    /// The month as this account has it: food, targets, weigh-ins and the
+    /// weight goal.
+    @MainActor
+    static func make(app: AppState, month: Date) -> MonthReport {
+        make(
+            entries: app.nutritionEntries,
+            targets: app.targets,
+            month: month,
+            weighIns: GoalCheck.weighIns(BodyProgress.make(metrics: app.metrics)),
+            goal: GoalPreference.goal,
+            goalSince: GoalPreference.since,
+            display: app.display
+        )
+    }
+}
+
 /// A month of eating, to take to a dietitian.
 ///
 /// It opens on the verdict — "You're doing well", or the few things worth a
 /// look, in the month's own numbers — with the way to share it right under
-/// it: the share sheet, or the same as plain text to paste anywhere. Under
-/// that the month as a dietitian reads it: kcal, protein, carbs and fat a
-/// day against the targets, how many days were logged and how many in full,
-/// then week by week. Only complete days count in an average, as they do
-/// everywhere else, and the page says so.
+/// it: the share sheet, or the same as plain text to paste anywhere. Then
+/// the advice for the month ahead, the way a sports dietitian would put it,
+/// and the month as a dietitian reads it: kcal, protein, carbs and fat a
+/// day against the targets; the weight against the goal, with what the food
+/// and the scale say maintenance is; how many days were logged and how many
+/// in full; then week by week. Only complete days count in an average, as
+/// they do everywhere else, and the page says so.
 struct MonthReportSheet: View {
     @Environment(AppState.self) private var app
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     /// Any day of the month to show.
     let month: Date
@@ -23,7 +43,7 @@ struct MonthReportSheet: View {
     @State private var copied = false
 
     var body: some View {
-        let report = MonthReport.make(entries: app.nutritionEntries, targets: app.targets, month: month)
+        let report = MonthReport.make(app: app, month: month)
         return SLSheet(title: report.title, subtitle: subtitle(report), onClose: onClose) {
             VStack(alignment: .leading, spacing: SL.Space.s5) {
                 if report.logged == 0 {
@@ -33,15 +53,21 @@ struct MonthReportSheet: View {
                         verdict(report)
                         actions(report)
                     }
+                    if !report.advice.isEmpty { adviceCard(report) }
                     averagesCard(report)
+                    bodyCard(report)
                     daysCard(report)
                     weeksCard(report)
-                    if report.hasTargets {
-                        Text("Averages count complete days only: a day under half your calorie target is taken as partly logged.")
+                    VStack(alignment: .leading, spacing: SL.Space.s2) {
+                        if report.hasTargets {
+                            Text("Averages count complete days only: a day under half your calorie target is taken as partly logged.")
+                                .slMeta()
+                        }
+                        Text("The advice follows sports-nutrition research (Helms 2014, Morton 2018, Iraki 2019). Your dietitian knows your situation best.")
                             .slMeta()
-                            .foregroundStyle(SL.Ink.tertiary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    .foregroundStyle(SL.Ink.tertiary)
+                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
             .padding(.top, SL.Space.s2)
@@ -242,6 +268,162 @@ struct MonthReportSheet: View {
                 : "\(app.display.whole(Decimal(value.rounded()))) \(unit == "g" ? "grams" : unit) a day",
             fit?.text,
         ].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    // MARK: - Advice
+
+    /// For the month ahead: what to change and by how much, most important
+    /// first. Advice to keep things as they are is ticked in lime.
+    private func adviceCard(_ report: MonthReport) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            cardHead("For next month", detail: nil)
+            ForEach(Array(report.advice.enumerated()), id: \.element.id) { index, item in
+                if index > 0 { SLHairline() }
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                        if item.isPositive {
+                            SLGlyph(name: .check, size: 12, fixed: true)
+                                .foregroundStyle(SL.Signal.action)
+                                .accessibilityHidden(true)
+                        }
+                        Text(item.title)
+                            .slBody(SL.Weight.semibold)
+                            .slNumerals()
+                            .foregroundStyle(item.isPositive ? SL.Signal.action : SL.Ink.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(item.text)
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.vertical, SL.Space.s3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.horizontal, SL.Space.s4)
+        .padding(.bottom, SL.Space.s2)
+        .reportWell()
+    }
+
+    // MARK: - Weight and balance
+
+    private struct Stat: Identifiable {
+        let id: String
+        let name: String
+        let value: String
+        let detail: String?
+        /// "On track" and the like, beside the value.
+        var fit: Fit? = nil
+    }
+
+    /// The scale against the goal, and what the month's numbers say beside
+    /// the targets: maintenance from food and weight, protein per kilo, the
+    /// share of fat, and the weekends against the weekdays.
+    @ViewBuilder
+    private func bodyCard(_ report: MonthReport) -> some View {
+        let display = app.display
+        let stats: [Stat] = {
+            var out: [Stat] = []
+            if let weight = report.weight {
+                let first = display.number(Decimal((weight.first * 10).rounded() / 10))
+                let last = display.number(Decimal((weight.last * 10).rounded() / 10))
+                // A hyphen that doesn't break: "weigh-" alone at a line's end reads badly.
+                var detail = [MonthReport.weighInCount(weight.weighIns).replacingOccurrences(of: "-", with: "\u{2011}")]
+                if let weekly = weight.weeklyKg { detail.insert(MonthPace.paceText(weekly, display: display), at: 0) }
+                out.append(Stat(id: "weight", name: "Weight",
+                                value: weight.weighIns > 1 ? "\(first) → \(last) kg" : "\(last) kg",
+                                detail: detail.joined(separator: " · ")))
+            }
+            if let goal = report.goal {
+                out.append(Stat(id: "goal", name: "Goal", value: goal.title,
+                                detail: report.pace?.targetText(display: display) ?? "Needs 4 weigh-ins over 2 weeks to check",
+                                fit: report.pace.map(paceFit)))
+            }
+            if let maintenance = report.maintenance {
+                out.append(Stat(id: "maintenance", name: "Maintenance", value: "≈ \(display.kcal(Decimal(maintenance)))",
+                                detail: "From your food and weight"))
+            }
+            if let perKg = report.proteinPerKg {
+                let range = report.goal?.proteinPerKg ?? MonthAdvice.proteinPerKg
+                let span = "\(display.number(Decimal(range.lowerBound)))–\(display.number(Decimal(range.upperBound)))"
+                out.append(Stat(id: "protein", name: "Protein", value: "\(display.number(Decimal((perKg * 10).rounded() / 10))) g per kg",
+                                detail: report.goal == .cut ? "\(span) g suits a cut" : "\(span) g suits lifting"))
+            }
+            if let share = report.fatShare, report.averages != nil {
+                out.append(Stat(id: "fat", name: "Fat", value: "\(display.whole(Decimal((share * 100).rounded()))) % of kcal",
+                                detail: "20–35 % is the usual range"))
+            }
+            if let weekend = report.weekend, weekend.isNoticeable {
+                out.append(Stat(id: "weekends", name: "Weekends", value: "\(MonthReport.signedKcal(weekend.gap, display: display)) a day",
+                                detail: "Against weekdays"))
+            }
+            return out
+        }()
+        if !stats.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                cardHead("Weight and balance", detail: nil)
+                ForEach(Array(stats.enumerated()), id: \.element.id) { index, stat in
+                    if index > 0 { SLHairline() }
+                    statRow(stat)
+                }
+            }
+            .padding(.horizontal, SL.Space.s4)
+            .padding(.bottom, SL.Space.s2)
+            .reportWell()
+        }
+    }
+
+    /// Lime on track; amber off it; grey while the scale can't tell.
+    private func paceFit(_ pace: MonthPace) -> Fit {
+        switch pace.fit {
+        case .onTrack: return Fit(text: pace.fitLabel, ink: SL.Signal.action, check: true)
+        case .unclear: return Fit(text: pace.fitLabel, ink: SL.Ink.secondary, check: false)
+        default: return Fit(text: pace.fitLabel, ink: SL.Signal.attention, check: false)
+        }
+    }
+
+    /// "Weight   80 → 81.4 kg" over "gaining 0.35 kg a week · 9 weigh-ins":
+    /// the name in a column of its own, stacked above at the largest sizes.
+    private func statRow(_ stat: Stat) -> some View {
+        let figures = VStack(alignment: .leading, spacing: 2) {
+            Text(stat.value)
+                .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+                .slNumerals()
+                .foregroundStyle(SL.Ink.primary)
+                .fixedSize(horizontal: false, vertical: true)
+            if let detail = stat.detail {
+                Text(detail)
+                    .slMeta()
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let fit = stat.fit {
+                HStack(spacing: 3) {
+                    if fit.check { SLGlyph(name: .check, size: 10, fixed: true) }
+                    Text(fit.text).slMeta(SL.Weight.semibold)
+                }
+                .foregroundStyle(fit.ink)
+                .padding(.top, 1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: SL.Space.s2))
+        return layout {
+            Text(stat.name)
+                .slBody()
+                .foregroundStyle(SL.Ink.primary)
+                .frame(width: typeSize.isAccessibilitySize ? nil : 104, alignment: .leading)
+            figures
+        }
+        .padding(.vertical, SL.Space.s3)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: - Days

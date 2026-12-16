@@ -76,8 +76,6 @@ struct NutritionHomeView: View {
     @AppStorage(NutritionReminders.mealsKey) private var mealReminders = false
     /// The offer to switch reminders on, once answered, isn't made again.
     @AppStorage("setline.reminders.offered") private var remindersOffered = false
-    /// The last month whose summary was offered and answered, as "2026-11".
-    @AppStorage("setline.monthReport.offered") private var monthOffered = ""
     @State private var remindersDenied = false
 
     struct Toast: Identifiable {
@@ -233,67 +231,6 @@ struct NutritionHomeView: View {
         }
     }
 
-    /// The month just over, ready for a dietitian: offered in the first
-    /// week of the next one, once, while that month has food logged. It is
-    /// always in History afterwards, and the card says so.
-    @ViewBuilder
-    private var monthOffer: some View {
-        let calendar = Calendar.current
-        if isToday, calendar.component(.day, from: now) <= Self.monthOfferDays,
-           let last = calendar.date(byAdding: .month, value: -1, to: now) {
-            let key = String(Schedule.dateKey(last).prefix(7))
-            if monthOffered != key, app.nutritionEntries.contains(where: { $0.date.hasPrefix(key) }) {
-                let name = last.formatted(.dateTime.month(.wide))
-                HStack(alignment: .top, spacing: SL.Space.s3) {
-                    Image(systemName: "doc.text")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(SL.Ink.secondary)
-                        .frame(width: 22)
-                        .padding(.top, 2)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: SL.Space.s2) {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("Your \(name) summary is ready")
-                                .slBody(SL.Weight.semibold)
-                                .foregroundStyle(SL.Ink.primary)
-                                .fixedSize(horizontal: false, vertical: true)
-                            Text("Your daily averages, week by week, and how the month went — to share with your dietitian. Always in History.")
-                                .slMeta()
-                                .foregroundStyle(SL.Ink.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        HStack(spacing: SL.Space.s2) {
-                            Button {
-                                monthOffered = key
-                                sheet = .monthReport(last)
-                            } label: {
-                                Text("Open")
-                                    .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
-                                    .foregroundStyle(SL.Ink.primary)
-                                    .padding(.horizontal, SL.Space.s4)
-                                    .frame(minHeight: 36)
-                                    .background(Capsule().fill(SL.Surface.raised2))
-                            }
-                            .buttonStyle(SLPressStyle(scale: 0.94))
-                            .accessibilityLabel("Open your \(name) summary")
-                            Button("Not now") { monthOffered = key }
-                                .font(.sl(SL.TypeSize.body, SL.Weight.medium))
-                                .foregroundStyle(SL.Ink.secondary)
-                                .frame(minHeight: 36)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, SL.Space.s3)
-                .padding(.horizontal, SL.Space.s4)
-                .slListCard(radius: SL.Radius.xl)
-            }
-        }
-    }
-
-    /// How many days into a month last month's summary is offered.
-    private static let monthOfferDays = 7
-
     /// Weight, goal and whether the eating fits it: where people look for it.
     /// Read again whenever the plan sheet closes.
     @State private var planRevision = 0
@@ -322,10 +259,10 @@ struct NutritionHomeView: View {
                     AnyView(mealNudge)
                     AnyView(mealsSection)
                     AnyView(remindersOffer)
-                    AnyView(monthOffer)
                     AnyView(mealIdeasSection)
                     AnyView(ideasSection)
                     AnyView(weekSection)
+                    AnyView(monthSection)
                     planCard
                 }
                 .padding(.horizontal, SL.Space.gutterSession)
@@ -1257,6 +1194,176 @@ struct NutritionHomeView: View {
             }
             #endif
         }
+    }
+
+    // MARK: - The month
+
+    /// The month the month card shows, in months back: 0 is this one. Nil
+    /// follows the calendar: in a month's first week, the month just over,
+    /// which is the one worth reading then.
+    @State private var monthPage: Int?
+    /// Into a month this many days, the card opens on the month before.
+    private static let lastMonthDays = 7
+    /// How far back the card goes: a year.
+    private static let monthPages = 12
+
+    private var autoMonthPage: Int {
+        let calendar = Calendar.current
+        guard calendar.component(.day, from: now) <= Self.lastMonthDays,
+              let last = calendar.date(byAdding: .month, value: -1, to: now) else { return 0 }
+        let key = String(Schedule.dateKey(last).prefix(7))
+        return app.nutritionEntries.contains(where: { $0.date.hasPrefix(key) }) ? 1 : 0
+    }
+
+    /// Months back to the first with food logged, a year at most.
+    private var monthsWithFood: Int {
+        guard let oldest = app.nutritionEntries.map(\.date).min(),
+              let year = Int(oldest.prefix(4)), let month = Int(oldest.dropFirst(5).prefix(2)) else { return 0 }
+        let calendar = Calendar.current
+        let back = (calendar.component(.year, from: now) - year) * 12 + calendar.component(.month, from: now) - month
+        return min(Self.monthPages, max(0, back))
+    }
+
+    /// A month at a glance, under the week: the verdict, kcal and the three
+    /// macros a day, and the weight, with the arrows to earlier months. The
+    /// card opens the whole summary, with the advice and the way to share it.
+    private var monthSection: some View {
+        let calendar = Calendar.current
+        let page = monthPage ?? autoMonthPage
+        let month = calendar.date(byAdding: .month, value: -page, to: now) ?? now
+        let report = MonthReport.make(app: app, month: month)
+        let earliest = max(monthsWithFood, page)
+        return VStack(alignment: .leading, spacing: SL.Space.s2) {
+            HStack(spacing: SL.Space.s1) {
+                Text(monthTitle(report))
+                    .slLead()
+                    .slNumerals()
+                    .foregroundStyle(SL.Ink.primary)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: SL.Space.s2)
+                pageButton(.chevronLeft, label: "Earlier month", enabled: page < earliest) { monthPage = page + 1 }
+                pageButton(.chevronRight, label: "Later month", enabled: page > 0) { monthPage = page - 1 }
+            }
+            .padding(.leading, SL.Space.s1)
+            .frame(minHeight: SL.Space.hitMin)
+            if report.logged == 0 {
+                monthCard(report)
+            } else {
+                Button { sheet = .monthReport(report.month) } label: { monthCard(report) }
+                    .buttonStyle(SLPressStyle(scale: 0.98))
+                    .accessibilityHint("Opens the summary, with advice and the way to share it with your dietitian")
+            }
+        }
+    }
+
+    /// "December so far", "November", "November 2025"
+    private func monthTitle(_ report: MonthReport) -> String {
+        let calendar = Calendar.current
+        let sameYear = calendar.component(.year, from: report.month) == calendar.component(.year, from: now)
+        let name = report.month.formatted(sameYear ? .dateTime.month(.wide) : .dateTime.month(.wide).year())
+        return report.isOngoing ? "\(name) so far" : name
+    }
+
+    private func monthCard(_ report: MonthReport) -> some View {
+        let well = report.verdict == .doingWell
+        let name = report.month.formatted(.dateTime.month(.wide))
+        return VStack(alignment: .leading, spacing: SL.Space.s3) {
+            if report.logged == 0 {
+                Text(report.isOngoing ? "Nothing logged in \(name) yet." : "Nothing was logged in \(name).")
+                    .slBody()
+                    .foregroundStyle(SL.Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: SL.Space.s2) {
+                        if well {
+                            SLGlyph(name: .check, size: 13, fixed: true)
+                                .foregroundStyle(SL.Signal.action)
+                                .accessibilityHidden(true)
+                        }
+                        Text(report.headline)
+                            .font(.sl(SL.TypeSize.lead, SL.Weight.semibold))
+                            .foregroundStyle(well ? SL.Signal.action : SL.Ink.primary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    Text(monthLine(report))
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let averages = report.averages {
+                    monthFigures(averages)
+                }
+                if let weight = report.weight {
+                    Text("Weight \(MonthReport.weightSpan(weight, display: app.display))")
+                        .slMeta()
+                        .slNumerals()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                SLHairline()
+                HStack(spacing: SL.Space.s2) {
+                    Image(systemName: "doc.text")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(SL.Ink.secondary)
+                        .accessibilityHidden(true)
+                    Text("Summary and advice for your dietitian")
+                        .slBody(SL.Weight.semibold)
+                        .foregroundStyle(SL.Ink.primary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: SL.Space.s2)
+                    SLGlyph(name: .chevronRight, size: 12, fixed: true)
+                        .foregroundStyle(SL.Ink.tertiary)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        .padding(SL.Space.s4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .slListCard(radius: SL.Radius.xl)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+    }
+
+    /// The first thing to look at, or what the verdict rests on.
+    private func monthLine(_ report: MonthReport) -> String {
+        let points = report.points
+        guard let first = points.first else { return report.detail }
+        let more = points.count - 1
+        return more > 0 ? "\(first.text(display: app.display)) · \(more) more" : first.text(display: app.display)
+    }
+
+    /// "2,215 kcal · 156 g protein · 228 g carbs · 73 g fat", as four columns.
+    private func monthFigures(_ averages: MacroAverages) -> some View {
+        let figures: [(value: String, label: String)] = [
+            (app.display.whole(Decimal(averages.calories.rounded())), "kcal"),
+            ("\(app.display.whole(Decimal(averages.protein.rounded()))) g", "protein"),
+            ("\(app.display.whole(Decimal(averages.carbs.rounded()))) g", "carbs"),
+            ("\(app.display.whole(Decimal(averages.fat.rounded()))) g", "fat"),
+        ]
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: SL.Space.s2))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: SL.Space.s3))
+        return layout {
+            ForEach(figures.indices, id: \.self) { index in
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(figures[index].value)
+                        .font(.sl(SL.TypeSize.body, SL.Weight.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(SL.Ink.primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text(figures[index].label)
+                        .slMeta()
+                        .foregroundStyle(SL.Ink.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("A day on average: " + figures.map { "\($0.value) \($0.label)" }.joined(separator: ", "))
     }
 
     private func pageButton(_ glyph: SLGlyph.Name, label: String, enabled: Bool, action: @escaping () -> Void) -> some View {

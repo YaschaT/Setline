@@ -1,6 +1,16 @@
 {
   "notes": [
     {
+      "id": "2026-12-15-3",
+      "date": "2026-12-15",
+      "title": "Your month on Nutrition, with advice that reads your weight",
+      "items": [
+        "Nutrition now shows the month under the last 7 days: how it's going, kcal, protein, carbs and fat a day, and your weight. Use the arrows for earlier months; in a month's first week it starts on the month before.",
+        "The monthly summary reads your weigh-ins against your goal. It shows how fast your weight moved, whether that fits a cut, a bulk or maintaining, and the maintenance calories your food and weight point to.",
+        "It ends with advice for next month, the way a sports dietitian would put it: a calorie target to move to when your weight is off pace, protein per kilo, fat, weekends against weekdays, and when to weigh in. The advice goes along when you share it."
+      ]
+    },
+    {
       "id": "2026-12-15",
       "date": "2026-12-15",
       "title": "Your week's macros, and a month for your dietitian",

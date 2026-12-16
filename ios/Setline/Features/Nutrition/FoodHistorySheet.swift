@@ -318,7 +318,7 @@ struct FoodHistorySheet: View {
                         .slBody(SL.Weight.semibold)
                         .foregroundStyle(SL.Ink.primary)
                         .fixedSize(horizontal: false, vertical: true)
-                    Text(current ? "This month so far: averages, weeks and a verdict" : "Averages, week by week, and a verdict")
+                    Text(current ? "This month so far: averages, weight and advice" : "Averages, weight and advice for next month")
                         .slMeta()
                         .foregroundStyle(SL.Ink.secondary)
                         .fixedSize(horizontal: false, vertical: true)

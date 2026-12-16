@@ -33,7 +33,7 @@ import { MealIdeas, MealIdeas_Kind, type MealIdeas_Idea, type MealIdeas_Suggesti
 import { Recipe } from "../../core/Nutrition/Recipes";
 import { Macro, Meal, MealSection, NutritionDay, NutritionEntry } from "../../core/Nutrition/NutritionDay";
 import { NutritionHistory, NutritionHistory_Day, NutritionHistory_KcalFit } from "../../core/Nutrition/NutritionHistory";
-import { MacroWeek, MacroWeek_Row } from "../../core/Nutrition/NutritionReport";
+import { MacroWeek, MacroWeek_Row, MonthReport, MonthReport_Point, type MacroAverages } from "../../core/Nutrition/NutritionReport";
 import { GoalCheck, MealWindow, WeightGoal } from "../../core/Progress/WeightGoal";
 import { BodyProgress } from "../../core/Progress/BodyProgress";
 import { addDays, addMonths, daysBetween, formatEnUS } from "../../core/Support/calendar";
@@ -43,7 +43,7 @@ import { TargetsSheet } from "../Account/TargetsSheet";
 import { AddFoodSheet } from "./AddFoodSheet";
 import { FoodEntrySheet } from "./FoodEntrySheet";
 import { FoodHistorySheet } from "./FoodHistorySheet";
-import { MonthReportSheet } from "./MonthReportSheet";
+import { MonthReportExt, MonthReportSheet } from "./MonthReportSheet";
 import { BodyProfilePreference, NutritionPlan, NutritionPlanCard, NutritionPlanSheet } from "./PlanViews";
 import { savedMealFromRecipe } from "./MealBuilder";
 import { RecipePhoto, RecipeSheet } from "./RecipeViews";
@@ -143,8 +143,10 @@ const foodID = (moment: Date) => `food-${Math.trunc(moment.getTime())}`;
 const daysBack = 35;
 /** Pages of seven days back, as far as the history reaches. */
 const weekPages = 5;
-/** How many days into a month last month's summary is offered. */
-const monthOfferDays = 7;
+/** Into a month this many days, the month card opens on the month before. */
+const lastMonthDays = 7;
+/** How far back the month card goes: a year. */
+const monthPages = 12;
 const chartHeight = 64;
 const chartLabel = 14;
 
@@ -197,12 +199,16 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
   /** The offer to switch reminders on, once answered, isn't made again. */
   const [remindersOffered, setRemindersOffered] = useAppStorage<boolean>("setline.reminders.offered", false);
   const [remindersDenied, setRemindersDenied] = useState(false);
-  /** The last month whose summary was offered and answered, as "2026-11". */
-  const [monthOffered, setMonthOffered] = useAppStorage<string>("setline.monthReport.offered", "");
   /** A held row's menu (`.contextMenu`). */
   const [menuEntry, setMenuEntry] = useState<NutritionEntry | undefined>(undefined);
   /** Which seven days the week card shows: 0 is the last seven, 1 the seven before, … */
   const [weekPage, setWeekPage] = useState(0);
+  /**
+   * The month the month card shows, in months back: 0 is this one. Nil
+   * follows the calendar: in a month's first week, the month just over,
+   * which is the one worth reading then.
+   */
+  const [monthPage, setMonthPage] = useState<number | undefined>(undefined);
   /** The page's scroller, so a day picked in the week opens at the top. */
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -481,49 +487,6 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
       );
     }
     return null;
-  })();
-
-  /**
-   * The month just over, ready for a dietitian: offered in the first week of
-   * the next one, once, while that month has food logged. It is always in
-   * History afterwards, and the card says so.
-   */
-  const monthOffer = (() => {
-    if (!isToday || now.getDate() > monthOfferDays) return null;
-    const last = addMonths(now, -1);
-    const key = Schedule.dateKey(last).slice(0, 7);
-    if (monthOffered === key || !app.nutritionEntries.some((e) => e.date.startsWith(key))) return null;
-    const name = formatEnUS(last, "MMMM");
-    return (
-      <HStack alignment="top" spacing={SL.Space.s3} style={nudgeCard}>
-        <span aria-hidden style={{ width: 22, flexShrink: 0, display: "grid", placeItems: "center", paddingTop: 2 }}>
-          <SFSymbol name="doc.text" size={15} weight={600} color={SL.Ink.secondary} />
-        </span>
-        <VStack alignment="leading" spacing={SL.Space.s2} style={{ flex: "0 1 auto", minWidth: 0 }}>
-          <VStack alignment="leading" spacing={1}>
-            <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
-              {`Your ${name} summary is ready`}
-            </Text>
-            <Text {...slMeta()} color={SL.Ink.secondary}>
-              Your daily averages, week by week, and how the month went — to share with your dietitian. Always in History.
-            </Text>
-          </VStack>
-          <HStack spacing={SL.Space.s2}>
-            {logPill("Open", () => {
-              setMonthOffered(key);
-              setSheet({ kind: "monthReport", value: last });
-            }, `Open your ${name} summary`)}
-            <Pressable
-              onPress={() => setMonthOffered(key)}
-              style={{ ...slFont(SL.TypeSize.body, SL.Weight.medium), color: SL.Ink.secondary, minHeight: 36, background: "transparent" }}
-            >
-              Not now
-            </Pressable>
-          </HStack>
-        </VStack>
-        <Spacer minLength={0} />
-      </HStack>
-    );
   })();
 
   /** Weight, goal and whether the eating fits it: where people look for it. */
@@ -1455,6 +1418,144 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
     );
   })();
 
+  // MARK: - The month
+
+  const autoMonthPage = (() => {
+    if (now.getDate() > lastMonthDays) return 0;
+    const key = Schedule.dateKey(addMonths(now, -1)).slice(0, 7);
+    return app.nutritionEntries.some((e) => e.date.startsWith(key)) ? 1 : 0;
+  })();
+
+  /** Months back to the first with food logged, a year at most. */
+  const monthsWithFood = (() => {
+    let oldest: string | undefined;
+    for (const entry of app.nutritionEntries) if (oldest === undefined || entry.date < oldest) oldest = entry.date;
+    if (oldest === undefined) return 0;
+    const year = Number(oldest.slice(0, 4));
+    const month = Number(oldest.slice(5, 7));
+    if (!Number.isFinite(year) || !Number.isFinite(month)) return 0;
+    const back = (now.getFullYear() - year) * 12 + now.getMonth() + 1 - month;
+    return Math.min(monthPages, Math.max(0, back));
+  })();
+
+  /** "December so far", "November", "November 2025" */
+  const monthTitle = (report: MonthReport): string => {
+    const name = formatEnUS(report.month, report.month.getFullYear() === now.getFullYear() ? "MMMM" : "MMMM yyyy");
+    return report.isOngoing ? `${name} so far` : name;
+  };
+
+  /** The first thing to look at, or what the verdict rests on. */
+  const monthLine = (report: MonthReport): string => {
+    const points = MonthReport.points(report);
+    const first = points[0];
+    if (first === undefined) return MonthReport.detail(report);
+    const more = points.length - 1;
+    return more > 0 ? `${MonthReport_Point.text(first, { display })} · ${more} more` : MonthReport_Point.text(first, { display });
+  };
+
+  /** "2,215 kcal · 156 g protein · 228 g carbs · 73 g fat", as four columns. */
+  const monthFigures = (averages: MacroAverages) => {
+    const figures = [
+      { value: whole(rounded(averages.calories)), label: "kcal" },
+      { value: `${whole(rounded(averages.protein))} g`, label: "protein" },
+      { value: `${whole(rounded(averages.carbs))} g`, label: "carbs" },
+      { value: `${whole(rounded(averages.fat))} g`, label: "fat" },
+    ];
+    return (
+      <HStack alignment="top" spacing={SL.Space.s3} role="group" aria-label={"A day on average: " + figures.map((f) => `${f.value} ${f.label}`).join(", ")} style={{ alignSelf: "stretch" }}>
+        {figures.map((figure) => (
+          <VStack key={figure.label} alignment="leading" spacing={1} aria-hidden style={{ flex: "1 1 0", minWidth: 0 }}>
+            <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} numerals color={SL.Ink.primary} lineLimit={1} minimumScaleFactor={0.8}>
+              {figure.value}
+            </Text>
+            <Text {...slMeta()} color={SL.Ink.secondary} lineLimit={1}>
+              {figure.label}
+            </Text>
+          </VStack>
+        ))}
+      </HStack>
+    );
+  };
+
+  const monthCard = (report: MonthReport) => {
+    const isWell = report.verdict.kind === "doingWell";
+    const name = formatEnUS(report.month, "MMMM");
+    const logged = MonthReport.logged(report);
+    return (
+      <VStack alignment="leading" spacing={SL.Space.s3} style={{ alignSelf: "stretch", padding: SL.Space.s4, textAlign: "left", ...slListCard({ radius: SL.Radius.xl }) }}>
+        {logged === 0 ? (
+          <Text {...slBody()} color={SL.Ink.secondary}>
+            {report.isOngoing ? `Nothing logged in ${name} yet.` : `Nothing was logged in ${name}.`}
+          </Text>
+        ) : (
+          <>
+            <VStack alignment="leading" spacing={4} style={{ alignSelf: "stretch" }}>
+              <HStack alignment="firstTextBaseline" spacing={SL.Space.s2}>
+                {isWell && <SLGlyph name="check" size={13} fixed color={SL.Signal.action} />}
+                <Text size={SL.TypeSize.lead} weight={SL.Weight.semibold} color={isWell ? SL.Signal.action : SL.Ink.primary}>
+                  {MonthReport.headline(report)}
+                </Text>
+              </HStack>
+              <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                {monthLine(report)}
+              </Text>
+            </VStack>
+            {report.averages !== undefined && monthFigures(report.averages)}
+            {report.weight !== undefined && (
+              <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                {`Weight ${MonthReport.weightSpan(report.weight, { display })}`}
+              </Text>
+            )}
+            <SLHairline />
+            <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+              <SFSymbol name="doc.text" size={14} weight={600} color={SL.Ink.secondary} />
+              <Text {...slBody(SL.Weight.semibold)} color={SL.Ink.primary}>
+                Summary and advice for your dietitian
+              </Text>
+              <Spacer minLength={SL.Space.s2} />
+              <SLGlyph name="chevronRight" size={12} fixed color={SL.Ink.tertiary} />
+            </HStack>
+          </>
+        )}
+      </VStack>
+    );
+  };
+
+  /**
+   * A month at a glance, under the week: the verdict, kcal and the three
+   * macros a day, and the weight, with the arrows to earlier months. The card
+   * opens the whole summary, with the advice and the way to share it.
+   */
+  const monthSection = (() => {
+    const page = monthPage ?? autoMonthPage;
+    const report = MonthReportExt.make(app, addMonths(now, -page));
+    const earliest = Math.max(monthsWithFood, page);
+    return (
+      <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+        <HStack spacing={SL.Space.s1} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s1, minHeight: SL.Space.hitMin }}>
+          <Text as="h3" {...slLead()} numerals color={SL.Ink.primary}>
+            {monthTitle(report)}
+          </Text>
+          <Spacer minLength={SL.Space.s2} />
+          {pageButton("chevronLeft", "Earlier month", page < earliest, () => setMonthPage(page + 1))}
+          {pageButton("chevronRight", "Later month", page > 0, () => setMonthPage(page - 1))}
+        </HStack>
+        {MonthReport.logged(report) === 0 ? (
+          monthCard(report)
+        ) : (
+          <SLPress
+            scale={0.98}
+            aria-label={`${monthTitle(report)}: ${MonthReport.headline(report)}. Opens the summary, with advice and the way to share it with your dietitian`}
+            onPress={() => setSheet({ kind: "monthReport", value: report.month })}
+            style={{ alignSelf: "stretch", display: "flex" }}
+          >
+            {monthCard(report)}
+          </SLPress>
+        )}
+      </VStack>
+    );
+  })();
+
   // MARK: - The meals
 
   /** Opens Add food on this meal of the day on screen — at any hour, on any day. No meal closes. */
@@ -1840,10 +1941,10 @@ export function NutritionHomeView({ onAccount = () => {} }: { /** The avatar's w
           {mealNudge}
           {mealsSection}
           {remindersOffer}
-          {monthOffer}
           {mealIdeasSection}
           {ideasSection}
           {weekSection}
+          {monthSection}
           {planCard}
         </VStack>
       </ScrollView>

@@ -202,6 +202,8 @@ final class NutritionReportTests: XCTestCase {
         Calories on target: 8 of 8 complete days
         Protein target reached: 8 of 8 complete days
 
+        Fat: 31 % of calories
+
         Average a day
         Month: 2,200 kcal · 150 g protein · 230 g carbs · 75 g fat
         1 Nov: nothing logged
@@ -210,6 +212,10 @@ final class NutritionReportTests: XCTestCase {
         16–22 Nov: nothing logged
         23–29 Nov: nothing logged
         30 Nov: nothing logged
+
+        For next month
+        • Log every day in full. 8 of 30 days were logged in full. Write the off days down too, even roughly: the averages can only use the days that are there.
+        • Weigh in through the month. No weigh-ins this month. Weigh 3–4 mornings a week — after the toilet, before eating or drinking — so the next summary can read your trend and check the target against it.
 
         Averages count complete days only: a day under half the calorie target is taken as partly logged.
         Sent from Setline

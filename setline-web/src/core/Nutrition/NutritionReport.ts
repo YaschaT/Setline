@@ -1,7 +1,10 @@
 import type { NutritionTargets } from "../Domain/Model";
 import { NumberDisplay } from "../Engine/NumberDisplay";
-import { addMonths, daysBetween, formatEnUS, isSameDay, startOfDay } from "../Support/calendar";
+import { GoalCheck, WeightGoal } from "../Progress/WeightGoal";
+import { addDays, addMonths, addingTimeInterval, daysBetween, formatEnUS, isSameDay, startOfDay } from "../Support/calendar";
+import { distantPast } from "../Support/progress";
 import { rounded } from "../Support/swift";
+import { MonthAdvice, MonthPace, MonthWeight, WeekendGap } from "./NutritionAdvice";
 import { Macro, type NutritionEntry } from "./NutritionDay";
 import { NutritionHistory, NutritionHistory_Day, type NutritionHistory_KcalFit } from "./NutritionHistory";
 
@@ -171,15 +174,17 @@ export const MonthReport_Week = {
   },
 };
 
-export type MonthReport_Point_Topic = "calories" | "protein" | "carbs" | "fat" | "logging";
+export type MonthReport_Point_Topic = "calories" | "protein" | "carbs" | "fat" | "logging" | "weight";
 
 /** One thing worth a look, in the month's own numbers. */
 export interface MonthReport_Point {
   topic: MonthReport_Point_Topic;
-  /** A day on average; for logging, the complete days. */
+  /** A day on average; for logging, the complete days; for weight, kilos a week. */
   value: number;
-  /** The target; for logging, the days counted. */
+  /** The target; for logging, the days counted; 0 for weight. */
   target: number;
+  /** For weight: the pace against the goal. */
+  pace?: MonthPace;
 }
 
 export const MonthReport_Point = {
@@ -202,6 +207,11 @@ export const MonthReport_Point = {
         const complete = Math.trunc(self.value);
         const counted = Math.trunc(self.target);
         return `Logged in full on ${complete} of ${counted} days, so the averages may miss what wasn't written down`;
+      }
+      case "weight": {
+        const paceText = MonthPace.paceText(self.value, { display });
+        if (self.pace === undefined) return `Weight: ${paceText}`;
+        return `Weight: ${paceText}; ${MonthPace.rangeText(self.pace, { display })}`;
       }
     }
   },
@@ -244,6 +254,19 @@ export interface MonthReport {
   /** The month's complete days, averaged; nil without any. */
   averages: MacroAverages | undefined;
   verdict: MonthReport_Verdict;
+  /** The weight goal the month is read against; nil without one. */
+  goal: WeightGoal | undefined;
+  /** The month's weigh-ins; nil without any. */
+  weight: MonthWeight | undefined;
+  /** The last weigh-in up to the month's end, for protein per kilo. */
+  bodyKg: number | undefined;
+  /** The weight pace against the goal, from the weigh-ins after it settled; nil without a goal or too few weigh-ins. */
+  pace: MonthPace | undefined;
+  /** What the food and the scale together say maintenance is, kcal a day; nil without enough of either. */
+  maintenance: number | undefined;
+  weekend: WeekendGap | undefined;
+  /** For the month ahead, most important first. */
+  advice: MonthAdvice[];
 }
 
 export const MonthReport = {
@@ -251,6 +274,8 @@ export const MonthReport = {
   minimumDays: 7,
   /** Under this share of the days logged in full, the averages may not tell the whole story, and the verdict says so. */
   loggingShare: 0.5,
+  /** Maintenance is only worked out from this many complete days, beside a weight trend: fewer, and a few days' water swamp it. */
+  maintenanceDays: 14,
 
   counted(self: MonthReport): number {
     return self.days.length;
@@ -275,8 +300,27 @@ export const MonthReport = {
   hasTargets(self: MonthReport): boolean {
     return (self.targets?.calories ?? 0) > 0;
   },
+  /** Protein a day per kilo of body weight. */
+  proteinPerKg(self: MonthReport): number | undefined {
+    if (self.averages === undefined || self.bodyKg === undefined || !(self.bodyKg > 0)) return undefined;
+    return self.averages.protein / self.bodyKg;
+  },
+  /** The share of the calories that came from fat. */
+  fatShare(self: MonthReport): number | undefined {
+    if (self.averages === undefined || !(self.averages.calories > 0)) return undefined;
+    return (self.averages.fat * 9) / self.averages.calories;
+  },
 
-  make(a: { entries: NutritionEntry[]; targets: NutritionTargets | undefined; month: Date; today?: Date }): MonthReport {
+  make(a: {
+    entries: NutritionEntry[];
+    targets: NutritionTargets | undefined;
+    month: Date;
+    today?: Date;
+    weighIns?: { date: Date; kg: number }[];
+    goal?: WeightGoal;
+    goalSince?: Date;
+    display?: NumberDisplay;
+  }): MonthReport {
     const today = a.today ?? new Date();
     const first = new Date(a.month.getFullYear(), a.month.getMonth(), 1);
     const next = addMonths(first, 1);
@@ -311,6 +355,43 @@ export const MonthReport = {
 
     const averages = MacroAverages.make(days);
     const complete = days.filter(NutritionHistory_Day.isComplete).length;
+
+    // Weigh-ins from the 1st up to the month's end, or today's.
+    const tomorrow = addDays(todayStart, 1);
+    const weighEnd = next.getTime() < tomorrow.getTime() ? next : tomorrow;
+    const weighIns = a.weighIns ?? [];
+    const inMonth = weighIns
+      .filter((w) => w.date.getTime() >= first.getTime() && w.date.getTime() < weighEnd.getTime() && w.kg > 0)
+      .sort((x, y) => x.date.getTime() - y.date.getTime());
+    const weight = MonthWeight.make(inMonth);
+    const before = weighIns.filter((w) => w.date.getTime() < weighEnd.getTime() && w.kg > 0);
+    const bodyKg = before.length > 0 ? before.reduce((x, y) => (y.date.getTime() > x.date.getTime() ? y : x)).kg : undefined;
+    // The goal's first week is water and glycogen, and weigh-ins from before
+    // it belong to the old diet: the pace leaves both out.
+    const pace = ((): MonthPace | undefined => {
+      const goal = a.goal;
+      if (goal === undefined) return undefined;
+      if (a.goalSince !== undefined && a.goalSince.getTime() >= weighEnd.getTime()) return undefined;
+      const settled = a.goalSince !== undefined ? addingTimeInterval(a.goalSince, GoalCheck.settlingDays * 86_400) : distantPast;
+      const points = inMonth.filter((w) => w.date.getTime() >= settled.getTime());
+      const trend = MonthWeight.trend(points);
+      const kg = points[points.length - 1]?.kg;
+      if (trend === undefined || kg === undefined) return undefined;
+      return MonthPace.judge(goal, { weeklyKg: trend.weekly, error: trend.error, kg });
+    })();
+    // Energy in minus what the scale stored: about 7,700 kcal a kilo.
+    const maintenance = ((): number | undefined => {
+      const weekly = weight?.weeklyKg;
+      if (averages === undefined || averages.days < MonthReport.maintenanceDays || weekly === undefined) return undefined;
+      if (complete < days.length * MonthReport.loggingShare) return undefined;
+      const value = MonthAdvice.round50(averages.calories - (weekly * GoalCheck.kcalPerKg) / 7);
+      return value >= 1_000 && value <= 6_000 ? value : undefined;
+    })();
+    const weekend = WeekendGap.make(days);
+    const advice = MonthAdvice.make({
+      targets: a.targets, averages, counted: days.length, complete,
+      weight, pace, goal: a.goal, bodyKg, weekend, display: a.display,
+    });
     const firstDay = days[0];
     const lastDay = days[days.length - 1];
     return {
@@ -322,7 +403,14 @@ export const MonthReport = {
       period: firstDay !== undefined && lastDay !== undefined ? MonthReport.span(firstDay.date, lastDay.date) : undefined,
       weeks,
       averages,
-      verdict: MonthReport.judge({ averages, targets: a.targets, counted: days.length, complete }),
+      verdict: MonthReport.judge({ averages, targets: a.targets, counted: days.length, complete, pace }),
+      goal: a.goal,
+      weight,
+      bodyKg,
+      pace,
+      maintenance,
+      weekend,
+      advice,
     };
   },
 
@@ -330,9 +418,10 @@ export const MonthReport = {
    * The verdict: nothing worth a look is doing well. Calories count once the
    * average is past both the band and a tenth of the goal; protein under 90 %
    * of its target; carbs and fat past a fifth either way; and fewer than half
-   * the days logged in full.
+   * the days logged in full; and a weight pace off the goal by more than the
+   * weigh-ins' own swing.
    */
-  judge(a: { averages: MacroAverages | undefined; targets: NutritionTargets | undefined; counted: number; complete: number }): MonthReport_Verdict {
+  judge(a: { averages: MacroAverages | undefined; targets: NutritionTargets | undefined; counted: number; complete: number; pace?: MonthPace }): MonthReport_Verdict {
     const targets = a.targets;
     if (targets === undefined || !(targets.calories > 0)) return { kind: "noTargets" };
     const averages = a.averages;
@@ -353,6 +442,9 @@ export const MonthReport = {
     if (a.complete < a.counted * MonthReport.loggingShare) {
       points.push({ topic: "logging", value: a.complete, target: a.counted });
     }
+    if (a.pace !== undefined && MonthPace.isOffTrack(a.pace)) {
+      points.push({ topic: "weight", value: a.pace.weeklyKg, target: 0, pace: a.pace });
+    }
     return points.length === 0 ? { kind: "doingWell" } : { kind: "lookAt", value: points };
   },
 
@@ -371,7 +463,11 @@ export const MonthReport = {
     const complete = MonthReport.complete(self);
     const days = `${complete} complete ${complete === 1 ? "day" : "days"}`;
     switch (self.verdict.kind) {
-      case "doingWell": return `Over ${days}, calories, protein, carbs and fat stayed close to your targets.`;
+      case "doingWell":
+        if (self.pace?.fit === "onTrack") {
+          return `Over ${days}, calories, protein, carbs and fat stayed close to your targets, and your weight moved as your goal asks.`;
+        }
+        return `Over ${days}, calories, protein, carbs and fat stayed close to your targets.`;
       case "lookAt": return `Based on ${days}.`;
       case "tooFewDays":
         return self.isOngoing
@@ -428,6 +524,11 @@ export const MonthReport = {
         lines.push(`Protein target reached: ${MonthReport.daysProteinHit(self)} of ${complete} complete days`);
       }
     }
+    const stats = MonthReport.statLines(self, { display });
+    if (stats.length > 0) {
+      lines.push("");
+      lines.push(...stats);
+    }
     lines.push("");
     lines.push("Average a day");
     lines.push("Month: " + (self.averages !== undefined ? MonthReport.line(self.averages, { display }) : "no complete days"));
@@ -441,12 +542,70 @@ export const MonthReport = {
         lines.push(`${week.label}: nothing logged`);
       }
     }
+    // What the app asks of you (choosing a goal) is no news to a dietitian.
+    const shared = self.advice.filter((item) => item.topic !== "goal");
+    if (shared.length > 0) {
+      lines.push("");
+      lines.push("For next month");
+      for (const item of shared) lines.push(`• ${item.title}. ${item.text}`);
+    }
     if (hasTargets) {
       lines.push("");
       lines.push("Averages count complete days only: a day under half the calorie target is taken as partly logged.");
     }
     lines.push("Sent from Setline");
     return lines.join("\n");
+  },
+
+  /** Weight, the goal and what the month's numbers say beside the targets, a line each; none without the numbers behind them. */
+  statLines(self: MonthReport, a: { display?: NumberDisplay } = {}): string[] {
+    const display = a.display ?? NumberDisplay.english;
+    const lines: string[] = [];
+    if (self.weight !== undefined) {
+      lines.push(`Weight: ${MonthReport.weightSpan(self.weight, { display })} (${MonthReport.weighInCount(self.weight.weighIns)})`);
+    }
+    if (self.goal !== undefined) {
+      let line = `Goal: ${WeightGoal.title(self.goal)}`;
+      if (self.pace !== undefined) line += `, ${MonthPace.targetText(self.pace, { display })} · ${MonthPace.fitLabel(self.pace).toLowerCase()}`;
+      lines.push(line);
+    }
+    if (self.maintenance !== undefined) {
+      lines.push(`Maintenance from food and weight: about ${NumberDisplay.kcal(display, self.maintenance)} a day`);
+    }
+    const ratios: string[] = [];
+    const perKg = MonthReport.proteinPerKg(self);
+    if (perKg !== undefined) ratios.push(`Protein: ${NumberDisplay.number(display, rounded(perKg * 10) / 10)} g per kg body weight`);
+    const fatShare = MonthReport.fatShare(self);
+    if (fatShare !== undefined) ratios.push(`Fat: ${NumberDisplay.whole(display, rounded(fatShare * 100))} % of calories`);
+    if (ratios.length > 0) lines.push(ratios.join(" · "));
+    if (self.weekend !== undefined && WeekendGap.isNoticeable(self.weekend)) {
+      lines.push(`Weekends: ${MonthReport.signedKcal(WeekendGap.gap(self.weekend), { display })} a day against weekdays`);
+    }
+    return lines;
+  },
+
+  /** "79.9 → 81.4 kg, gaining 0.35 kg a week", or "81.4 kg" for one weigh-in. */
+  weightSpan(weight: MonthWeight, a: { display?: NumberDisplay } = {}): string {
+    const display = a.display ?? NumberDisplay.english;
+    const first = NumberDisplay.number(display, rounded(weight.first * 10) / 10);
+    const last = NumberDisplay.number(display, rounded(weight.last * 10) / 10);
+    if (!(weight.weighIns > 1)) return `${last} kg`;
+    let text = `${first} → ${last} kg`;
+    if (weight.weeklyKg !== undefined) text += `, ${MonthPace.paceText(weight.weeklyKg, { display })}`;
+    return text;
+  },
+
+  /** "8 weigh-ins" */
+  weighInCount(count: number): string {
+    return count === 1 ? "1 weigh-in" : `${count} weigh-ins`;
+  },
+
+  /** "+520 kcal", "−80 kcal" */
+  signedKcal(value: number, a: { display?: NumberDisplay } = {}): string {
+    const display = a.display ?? NumberDisplay.english;
+    const whole = NumberDisplay.whole(display, rounded(Math.abs(value)));
+    if (rounded(value) === 0) return `${whole} kcal`;
+    return `${value > 0 ? "+" : "−"}${whole} kcal`;
   },
 
   /** "1–6 Dec", or "14 Dec" for a single day. */

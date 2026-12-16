@@ -2,11 +2,13 @@
 //
 // It opens on the verdict — "You're doing well", or the few things worth a
 // look, in the month's own numbers — with the way to share it right under
-// it: the share sheet, or the same as plain text to paste anywhere. Under
-// that the month as a dietitian reads it: kcal, protein, carbs and fat a day
-// against the targets, how many days were logged and how many in full, then
-// week by week. Only complete days count in an average, as they do
-// everywhere else, and the page says so.
+// it: the share sheet, or the same as plain text to paste anywhere. Then the
+// advice for the month ahead, the way a sports dietitian would put it, and
+// the month as a dietitian reads it: kcal, protein, carbs and fat a day
+// against the targets; the weight against the goal, with what the food and
+// the scale say maintenance is; how many days were logged and how many in
+// full; then week by week. Only complete days count in an average, as they
+// do everywhere else, and the page says so.
 //
 // The web: `ShareLink` is `navigator.share` where there is one, else the text
 // is copied.
@@ -18,9 +20,13 @@ import { SLPrimaryButton } from "../../design/SetlineTokens";
 import { SLGlyph } from "../../design/components/SLGlyph";
 import { SLSheet } from "../../design/components/SLSheet";
 import { SLHairline, slBody, slMeta } from "../../design/components/SLText";
-import { useApp } from "../../data/AppState";
+import { useApp, type AppState } from "../../data/AppState";
 import { NumberDisplay } from "../../core/Engine/NumberDisplay";
+import { MonthAdvice, MonthPace, WeekendGap } from "../../core/Nutrition/NutritionAdvice";
 import { Macro } from "../../core/Nutrition/NutritionDay";
+import { BodyProgress } from "../../core/Progress/BodyProgress";
+import { WeightGoal } from "../../core/Progress/WeightGoal";
+import { GoalCheckExt, GoalPreference } from "../Progress/GoalViews";
 import { NutritionHistory } from "../../core/Nutrition/NutritionHistory";
 import { MacroAverages, MacroFit, MonthReport, MonthReport_Point, MonthReport_Week } from "../../core/Nutrition/NutritionReport";
 import { formatEnUS } from "../../core/Support/calendar";
@@ -67,6 +73,30 @@ interface Fit {
   check: boolean;
 }
 
+interface Stat {
+  id: string;
+  name: string;
+  value: string;
+  detail: string | undefined;
+  /** "On track" and the like, under the value. */
+  fit?: Fit;
+}
+
+/** `extension MonthReport`: the month as this account has it — food, targets, weigh-ins and the weight goal. */
+export const MonthReportExt = {
+  make(app: AppState, month: Date): MonthReport {
+    return MonthReport.make({
+      entries: app.nutritionEntries,
+      targets: app.targets,
+      month,
+      weighIns: GoalCheckExt.weighIns(BodyProgress.make({ metrics: app.metrics })),
+      goal: GoalPreference.goal,
+      goalSince: GoalPreference.since,
+      display: app.display,
+    });
+  },
+};
+
 export function MonthReportSheet({ month, onClose }: {
   /** Any day of the month to show. */
   month: Date;
@@ -84,7 +114,7 @@ export function MonthReportSheet({ month, onClose }: {
     return () => clearTimeout(t);
   }, [copied]);
 
-  const report = MonthReport.make({ entries: app.nutritionEntries, targets: app.targets, month });
+  const report = MonthReportExt.make(app, month);
   const text = MonthReport.text(report, { display });
   const hasTargets = MonthReport.hasTargets(report);
   const complete = MonthReport.complete(report);
@@ -272,6 +302,138 @@ export function MonthReportSheet({ month, onClose }: {
     );
   })();
 
+  // MARK: - Advice
+
+  /** For the month ahead: what to change and by how much, most important first. Advice to keep things as they are is ticked in lime. */
+  const adviceCard = (
+    <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingBottom: SL.Space.s2, ...well }}>
+      {cardHead("For next month", undefined)}
+      {report.advice.map((item, index) => {
+        const positive = MonthAdvice.isPositive(item);
+        return (
+          <VStack key={MonthAdvice.id(item)} alignment="leading" spacing={0} style={{ alignSelf: "stretch" }}>
+            {index > 0 && <SLHairline />}
+            <VStack alignment="leading" spacing={3} role="group" style={{ alignSelf: "stretch", paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}>
+              <HStack alignment="firstTextBaseline" spacing={SL.Space.s2}>
+                {positive && <SLGlyph name="check" size={12} fixed color={SL.Signal.action} />}
+                <Text {...slBody(SL.Weight.semibold)} numerals color={positive ? SL.Signal.action : SL.Ink.primary}>
+                  {item.title}
+                </Text>
+              </HStack>
+              <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+                {item.text}
+              </Text>
+            </VStack>
+          </VStack>
+        );
+      })}
+    </VStack>
+  );
+
+  // MARK: - Weight and balance
+
+  /** Lime on track; amber off it; grey while the scale can't tell. */
+  const paceFit = (pace: MonthPace): Fit => {
+    switch (pace.fit) {
+      case "onTrack": return { text: MonthPace.fitLabel(pace), ink: SL.Signal.action, check: true };
+      case "unclear": return { text: MonthPace.fitLabel(pace), ink: SL.Ink.secondary, check: false };
+      default: return { text: MonthPace.fitLabel(pace), ink: SL.Signal.attention, check: false };
+    }
+  };
+
+  /**
+   * The scale against the goal, and what the month's numbers say beside the
+   * targets: maintenance from food and weight, protein per kilo, the share of
+   * fat, and the weekends against the weekdays.
+   */
+  const stats: Stat[] = (() => {
+    const out: Stat[] = [];
+    const weight = report.weight;
+    if (weight !== undefined) {
+      const first = NumberDisplay.number(display, rounded(weight.first * 10) / 10);
+      const last = NumberDisplay.number(display, rounded(weight.last * 10) / 10);
+      // A hyphen that doesn't break: "weigh-" alone at a line's end reads badly.
+      const detail = [MonthReport.weighInCount(weight.weighIns).replaceAll("-", "\u2011")];
+      if (weight.weeklyKg !== undefined) detail.unshift(MonthPace.paceText(weight.weeklyKg, { display }));
+      out.push({ id: "weight", name: "Weight", value: weight.weighIns > 1 ? `${first} → ${last} kg` : `${last} kg`, detail: detail.join(" · ") });
+    }
+    if (report.goal !== undefined) {
+      out.push({
+        id: "goal",
+        name: "Goal",
+        value: WeightGoal.title(report.goal),
+        detail: report.pace !== undefined ? MonthPace.targetText(report.pace, { display }) : "Needs 4 weigh-ins over 2 weeks to check",
+        fit: report.pace !== undefined ? paceFit(report.pace) : undefined,
+      });
+    }
+    if (report.maintenance !== undefined) {
+      out.push({ id: "maintenance", name: "Maintenance", value: `≈ ${NumberDisplay.kcal(display, report.maintenance)}`, detail: "From your food and weight" });
+    }
+    const perKg = MonthReport.proteinPerKg(report);
+    if (perKg !== undefined) {
+      const range = report.goal !== undefined ? WeightGoal.proteinPerKg(report.goal) : MonthAdvice.proteinPerKg;
+      const span = `${NumberDisplay.number(display, range.lowerBound)}–${NumberDisplay.number(display, range.upperBound)}`;
+      out.push({
+        id: "protein",
+        name: "Protein",
+        value: `${NumberDisplay.number(display, rounded(perKg * 10) / 10)} g per kg`,
+        detail: report.goal === "cut" ? `${span} g suits a cut` : `${span} g suits lifting`,
+      });
+    }
+    const share = MonthReport.fatShare(report);
+    if (share !== undefined && report.averages !== undefined) {
+      out.push({ id: "fat", name: "Fat", value: `${whole(rounded(share * 100))} % of kcal`, detail: "20–35 % is the usual range" });
+    }
+    if (report.weekend !== undefined && WeekendGap.isNoticeable(report.weekend)) {
+      out.push({ id: "weekends", name: "Weekends", value: `${MonthReport.signedKcal(WeekendGap.gap(report.weekend), { display })} a day`, detail: "Against weekdays" });
+    }
+    return out;
+  })();
+
+  /** "Weight   80 → 81.4 kg" over "gaining 0.35 kg a week · 9 weigh-ins": the name in a column of its own. */
+  const statRow = (stat: Stat) => (
+    <HStack
+      alignment="firstTextBaseline"
+      spacing={SL.Space.s2}
+      role="group"
+      style={{ alignSelf: "stretch", paddingTop: SL.Space.s3, paddingBottom: SL.Space.s3 }}
+    >
+      <Text {...slBody()} color={SL.Ink.primary} style={{ width: 104, flexShrink: 0 }}>
+        {stat.name}
+      </Text>
+      <VStack alignment="leading" spacing={2} style={{ flex: "1 1 0", minWidth: 0 }}>
+        <Text size={SL.TypeSize.body} weight={SL.Weight.semibold} numerals color={SL.Ink.primary}>
+          {stat.value}
+        </Text>
+        {stat.detail !== undefined && (
+          <Text {...slMeta()} numerals color={SL.Ink.secondary}>
+            {stat.detail}
+          </Text>
+        )}
+        {stat.fit !== undefined && (
+          <HStack spacing={3} style={{ color: stat.fit.ink, paddingTop: 1 }}>
+            {stat.fit.check && <SLGlyph name="check" size={10} fixed />}
+            <Text {...slMeta(SL.Weight.semibold)} color={stat.fit.ink}>
+              {stat.fit.text}
+            </Text>
+          </HStack>
+        )}
+      </VStack>
+    </HStack>
+  );
+
+  const bodyCard = stats.length > 0 && (
+    <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch", paddingLeft: SL.Space.s4, paddingRight: SL.Space.s4, paddingBottom: SL.Space.s2, ...well }}>
+      {cardHead("Weight and balance", undefined)}
+      {stats.map((stat, index) => (
+        <VStack key={stat.id} alignment="leading" spacing={0} style={{ alignSelf: "stretch" }}>
+          {index > 0 && <SLHairline />}
+          {statRow(stat)}
+        </VStack>
+      ))}
+    </VStack>
+  );
+
   // MARK: - Days
 
   /** How much of the month the averages stand on: days logged, the ones logged in full, and those on the kcal target. */
@@ -361,14 +523,21 @@ export function MonthReportSheet({ month, onClose }: {
               {verdict}
               {actions}
             </VStack>
+            {report.advice.length > 0 && adviceCard}
             {averagesCard}
+            {bodyCard}
             {daysCard}
             {weeksCard}
-            {hasTargets && (
+            <VStack alignment="leading" spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+              {hasTargets && (
+                <Text {...slMeta()} color={SL.Ink.tertiary}>
+                  Averages count complete days only: a day under half your calorie target is taken as partly logged.
+                </Text>
+              )}
               <Text {...slMeta()} color={SL.Ink.tertiary}>
-                Averages count complete days only: a day under half your calorie target is taken as partly logged.
+                The advice follows sports-nutrition research (Helms 2014, Morton 2018, Iraki 2019). Your dietitian knows your situation best.
               </Text>
-            )}
+            </VStack>
           </>
         )}
       </VStack>

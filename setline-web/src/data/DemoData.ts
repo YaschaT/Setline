@@ -241,7 +241,19 @@ export const DemoData = {
     // Weigh-ins, so the Lichaam segment has a real series to draw. The
     // numbers are the design's own (79,8 → 82,4 kg), kept consistent with
     // the rest of the mock.
-    const weighIns: [number, string][] = [[56, "79.8"], [28, "81"], [14, "81.8"], [3, "82.4"]];
+    let weighIns: [number, string][] = [[56, "79.8"], [28, "81"], [14, "81.8"], [3, "82.4"]];
+    // `weight` weighs in every three days on the same climb, with a lean
+    // bulk set eight weeks ago, so the month's summary has a weight trend and
+    // a goal to read against.
+    const demoWeight = flag("weight");
+    if (demoWeight) {
+      const swing = [0, 3, -2, 1, -3];
+      weighIns = [];
+      for (let daysAgo = 56, index = 0; daysAgo >= 2; daysAgo -= 3, index += 1) {
+        const tenths = 798 + Math.trunc(((56 - daysAgo) * 49) / 100) + (swing[index % swing.length] ?? 0);
+        weighIns.push([daysAgo, `${Math.trunc(tenths / 10)}.${tenths % 10}`]);
+      }
+    }
     const metrics = weighIns.map(([daysAgo, weight]): JSONValue => {
       const when = addDays(now, -daysAgo);
       return { id: `demo-weigh-${daysAgo}`, date: Schedule.dateKey(when), weight: Number(weight) || 0 };
@@ -383,6 +395,9 @@ export const DemoData = {
       targets: { calories: 2250, protein: 165, carbs: 240, fat: 70 },
       updatedAt: LegacyAdapter.isoString(new Date()),
     };
+    if (demoWeight) {
+      raw[LegacyAdapter.weightGoalKey] = { goal: "leanBulk", since: addDays(now, -60).toISOString() };
+    }
 
     // `firstRun` keeps the plan and drops the history, so the first-run home
     // (artboard 08) is reachable.

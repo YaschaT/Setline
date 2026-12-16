@@ -219,7 +219,18 @@ enum DemoData {
         // Weigh-ins, so the Lichaam segment has a real series to draw. The
         // numbers are the design's own (79,8 → 82,4 kg), kept consistent with
         // the rest of the mock.
-        let weighIns: [(Int, String)] = [(56, "79.8"), (28, "81"), (14, "81.8"), (3, "82.4")]
+        var weighIns: [(Int, String)] = [(56, "79.8"), (28, "81"), (14, "81.8"), (3, "82.4")]
+        // `-SetlineDemoWeight` weighs in every three days on the same
+        // climb, with a lean bulk set eight weeks ago, so the month's
+        // summary has a weight trend and a goal to read against.
+        let demoWeight = arguments.contains("-SetlineDemoWeight")
+        if demoWeight {
+            let swing = [0, 3, -2, 1, -3]
+            weighIns = stride(from: 56, through: 2, by: -3).enumerated().map { index, daysAgo in
+                let tenths = 798 + (56 - daysAgo) * 49 / 100 + swing[index % swing.count]
+                return (daysAgo, "\(tenths / 10).\(tenths % 10)")
+            }
+        }
         let metrics = weighIns.map { daysAgo, weight -> JSONValue in
             let when = calendar.date(byAdding: .day, value: -daysAgo, to: Date())!
             return .object([
@@ -375,6 +386,12 @@ enum DemoData {
             ]),
             "updatedAt": .string(LegacyAdapter.isoString(Date())),
         ]
+        if demoWeight, let since = calendar.date(byAdding: .day, value: -60, to: Date()) {
+            raw[LegacyAdapter.weightGoalKey] = .object([
+                "goal": .string(WeightGoal.leanBulk.rawValue),
+                "since": .string(ISO8601DateFormatter().string(from: since)),
+            ])
+        }
 
         // `-SetlineFirstRun` keeps the plan and drops the history, so the
         // first-run home (artboard 08) is reachable.
