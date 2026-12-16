@@ -20,6 +20,10 @@ import { PainFlag, PainRegion, PainTiming } from "../../core/Domain/PainFlag";
 import type { ReorderPlan } from "../../core/Engine/ReorderPlan";
 import { RankedAlternative, SwapContext, type SwapReason } from "../../core/Engine/SubstitutionRanking";
 import { SubstitutionCopy } from "../../core/Engine/SubstitutionCopy";
+import { SwapList } from "../../core/Engine/SwapList";
+import { ExerciseLibrary_Entry } from "../../core/Catalog/ExerciseLibrary";
+import type { ExercisePicker_Row } from "../../core/Progress/ExercisePicker";
+import { SwapExerciseSections, SwapListHeading, SwapSearchField, SwapSearchResults } from "./SwapAllExercises";
 
 /**
  * What the swap sheet hands back to the session.
@@ -53,7 +57,8 @@ export type SwapOutcome =
  */
 export type SwapStep =
   | { kind: "alternatives" }
-  | { kind: "browse" }
+  /** Every exercise, the closest matches first: for today, or — reached from `Replace in plan` — for the plan. */
+  | { kind: "browse"; forPlan: boolean }
   | { kind: "custom" }
   /** Choosing what goes into the program, before 15Rb asks how far. */
   | { kind: "replacePick" }
@@ -75,7 +80,7 @@ export const SwapStep = {
       case "alternatives":
         return "alternatives";
       case "browse":
-        return "browse";
+        return self.forPlan ? "browse-plan" : "browse";
       case "custom":
         return "custom";
       case "replacePick":
@@ -206,14 +211,20 @@ export function SwapSheet(p: {
   const [customIsCompound, setCustomIsCompound] = useState(false);
   /**
    * 15Rb opens on the narrowest reach. A program change still waits for an
-   * explicit yes — `Vervangen` — because it is the one action here that
+   * explicit yes — `Replace` — because it is the one action here that
    * outlives the session (TRAINING_LOGIC §12.4).
    */
   const [scope, setScope] = useState<ReplacementScope>("thisDay");
+  /** What is typed into All exercises' search. */
+  const [query, setQuery] = useState("");
   const nameField = useRef<HTMLInputElement>(null);
 
   const alternatives = app.alternatives({ for: exercise.id, occupied, excluding: sessionExerciseIDs });
   const isPainPage = SwapStep.isPainPage(step);
+
+  useEffect(() => {
+    if (step.kind !== "browse") setQuery("");
+  }, [step.kind]);
 
   useEffect(() => {
     if (step.kind !== "custom") return;
@@ -242,7 +253,7 @@ export function SwapSheet(p: {
       case "custom":
         return 520;
       case "replacePick":
-        return Math.min(260 + Math.max(alternatives.length, 1) * 64, 640);
+        return Math.min(316 + Math.max(alternatives.length, 1) * 104, 720);
       case "scope":
         return 640;
       case "painQuestions":
@@ -460,7 +471,7 @@ export function SwapSheet(p: {
       {/* Both of these swap today's open sets, so they only appear while there are any. */}
       {hasOpenSets && (
         <HStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
-          {toolButton("Bladeren", () => setStep({ kind: "browse" }), "search")}
+          {toolButton("All exercises", () => setStep({ kind: "browse", forPlan: false }), "search")}
           {toolButton("Your own exercise", () => setStep({ kind: "custom" }))}
         </HStack>
       )}
@@ -530,22 +541,87 @@ export function SwapSheet(p: {
     </Pressable>
   );
 
-  // MARK: - Andere opties
+  // MARK: - All exercises
 
-  const browseStep = () => {
-    const options = app.browsableAlternatives({ for: exercise.id, occupied, excluding: sessionExerciseIDs });
+  /** Why today's swap happened, as the closest matches record it. */
+  const swapReason = () =>
+    SwapContext.reason(SwapContext.make({ currentExerciseID: exercise.id, role: "accessory", isOccupied: occupied, painfulLoadTags: app.painfulLoadTags }));
+
+  /** Today: switch to it. For the plan: on to where it applies. */
+  const pick = (row: ExercisePicker_Row, forPlan: boolean) => {
+    if (forPlan) {
+      setScope("thisDay");
+      setStep({ kind: "scope", value: row.exerciseID });
+    } else {
+      onOutcome({ kind: "substitute", _0: app.exercise(row.exerciseID), _1: swapReason() });
+    }
+  };
+
+  /** One from the online library becomes an exercise of your own first, as the exercise picker adds it. Today it starts with a calibration set. */
+  const pickOnline = (entry: ExerciseLibrary_Entry, forPlan: boolean) => {
+    const custom = ExerciseLibrary_Entry.customExercise(entry);
+    if (!forPlan) {
+      onOutcome({ kind: "custom", value: custom });
+      return;
+    }
+    void app.addCustomExercise(custom).then(() => {
+      setScope("thisDay");
+      setStep({ kind: "scope", value: custom.id });
+    });
+  };
+
+  /**
+   * Everything Setline knows, for when the closest matches aren't it: the
+   * closest first, as they are ranked, then every other exercise under its
+   * muscle group — this exercise's own group first — and a search over all
+   * of them that reaches the online library too. For the plan, a pick goes
+   * on to 15Rb's scope instead of switching today.
+   */
+  const browseStep = (forPlan: boolean) => {
+    const rows = SwapList.rows({ sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises });
+    const closest = app.browsableAlternatives({ for: exercise.id, occupied, excluding: sessionExerciseIDs });
+    const asked = query.trim();
     return (
       <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch" }}>
-        {backLink(() => setStep({ kind: "alternatives" }))}
-        <Text {...slTitle()} color={SL.Ink.primary} style={{ paddingTop: SL.Space.s3 }}>Other options</Text>
+        {backLink(() => setStep(forPlan ? { kind: "replacePick" } : { kind: "alternatives" }))}
+        <Text as="h2" {...slTitle()} color={SL.Ink.primary} style={{ paddingTop: SL.Space.s3 }}>All exercises</Text>
         <Text {...slMeta()} color={SL.Ink.secondary} style={{ paddingTop: 6 }}>
-          Broader than the recommendations. At the bottom are exercises that train the same muscle but change how the workout is set up.
+          {forPlan
+            ? `Pick what replaces ${exercise.name.toLowerCase()} in your plan. The closest matches come first, then every exercise by muscle group.`
+            : "Tap one to switch to it for today. The closest matches come first, then every exercise by muscle group."}
         </Text>
-        {options.length === 0 && (
-          <Text {...slBody()} color={SL.Ink.secondary} style={{ paddingTop: SL.Space.s5 }}>Nothing fits here either. Pick your own exercise.</Text>
+        <div style={{ alignSelf: "stretch", paddingTop: SL.Space.s4 }}>
+          <SwapSearchField query={query} onChange={setQuery} count={rows.length} />
+        </div>
+        {asked === "" ? (
+          <>
+            {closest.length > 0 && (
+              <>
+                <SwapListHeading title="CLOSEST MATCHES" />
+                {forPlan ? planChoices(closest) : alternativesList(closest)}
+              </>
+            )}
+            <SwapExerciseSections
+              sections={SwapList.sections(rows, {
+                current: exercise.id,
+                group: ExerciseModel.group(exercise),
+                excluding: sessionExerciseIDs,
+                listed: new Set(closest.map((c) => c.exercise.id)),
+              })}
+              onPick={(row) => pick(row, forPlan)}
+            />
+          </>
+        ) : (
+          <SwapSearchResults
+            query={asked}
+            found={SwapList.search(asked, { in: rows, current: exercise.id, excluding: sessionExerciseIDs })}
+            knownNames={new Set(rows.map((r) => r.name))}
+            forPlan={forPlan}
+            onPick={(row) => pick(row, forPlan)}
+            onPickOnline={(entry) => pickOnline(entry, forPlan)}
+          />
         )}
-        {options.length > 0 && <div style={{ alignSelf: "stretch", paddingTop: SL.Space.s4 }}>{alternativesList(options)}</div>}
-        {secondaryLink("Your own exercise", () => setStep({ kind: "custom" }))}
+        {!forPlan && secondaryLink("Your own exercise", () => setStep({ kind: "custom" }))}
       </VStack>
     );
   };
@@ -655,15 +731,11 @@ export function SwapSheet(p: {
    * already made, so this step borrows the list's shape and says plainly
    * that it reaches past today.
    */
-  const replacePickStep = (
-    <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch" }}>
-      {backLink(() => setStep({ kind: "alternatives" }))}
-      <Text {...slTitle()} color={SL.Ink.primary} style={{ paddingTop: SL.Space.s3 }}>Replace in plan</Text>
-      <Text {...slMeta()} color={SL.Ink.secondary} style={{ paddingTop: 6 }}>
-        {`This changes your plan, not just today. Pick what replaces ${exercise.name.toLowerCase()}.`}
-      </Text>
-      <VStack spacing={SL.Space.s2} style={{ alignSelf: "stretch", paddingTop: SL.Space.s5 }}>
-        {alternatives.map((alternative, index) => (
+  /** The ranked choices as cards, each going on to 15Rb. */
+  function planChoices(items: RankedAlternative[]) {
+    return (
+      <VStack spacing={SL.Space.s2} style={{ alignSelf: "stretch" }}>
+        {items.map((alternative, index) => (
           <Pressable
             key={RankedAlternative.id(alternative)}
             aria-label={`${alternative.exercise.name}, ${SubstitutionCopy.fit(alternative)}`}
@@ -673,13 +745,26 @@ export function SwapSheet(p: {
             }}
             style={{ alignSelf: "stretch", textAlign: "left", ...slCard({ radius: SL.Radius.md }) }}
           >
-            {alternativeFace(alternative, alternatives, index === 0)}
+            {alternativeFace(alternative, items, index === 0)}
           </Pressable>
         ))}
-        {alternatives.length === 0 && (
-          <Text {...slBody()} color={SL.Ink.secondary} style={{ alignSelf: "stretch" }}>No alternative to put in your plan.</Text>
-        )}
       </VStack>
+    );
+  }
+
+  const replacePickStep = (
+    <VStack alignment="leading" spacing={0} style={{ alignSelf: "stretch" }}>
+      {backLink(() => setStep({ kind: "alternatives" }))}
+      <Text {...slTitle()} color={SL.Ink.primary} style={{ paddingTop: SL.Space.s3 }}>Replace in plan</Text>
+      <Text {...slMeta()} color={SL.Ink.secondary} style={{ paddingTop: 6 }}>
+        {`This changes your plan, not just today. Pick what replaces ${exercise.name.toLowerCase()}.`}
+      </Text>
+      {alternatives.length === 0 ? (
+        <Text {...slBody()} color={SL.Ink.secondary} style={{ alignSelf: "stretch", paddingTop: SL.Space.s5 }}>No close alternative. All exercises has every other one.</Text>
+      ) : (
+        <div style={{ alignSelf: "stretch", paddingTop: SL.Space.s5 }}>{planChoices(alternatives)}</div>
+      )}
+      {secondaryLink("All exercises", () => setStep({ kind: "browse", forPlan: true }))}
     </VStack>
   );
 
@@ -748,7 +833,7 @@ export function SwapSheet(p: {
               window.setTimeout(() => onOutcome({ kind: "replaceInProgram", _0: substitute, _1: chosen }), 50);
             }}
           >
-            Vervangen
+            Replace
           </SLPrimaryButton>
         </div>
         <Pressable
@@ -950,7 +1035,7 @@ export function SwapSheet(p: {
       case "alternatives":
         return alternativesStep;
       case "browse":
-        return browseStep();
+        return browseStep(step.forPlan);
       case "custom":
         return customStep;
       case "replacePick":
@@ -969,7 +1054,7 @@ export function SwapSheet(p: {
     <>
       <Presentation
         // The custom step takes the full height before the keyboard arrives; 31a and 31b are drawn as full pages on the ground.
-        detents={step.kind === "custom" || isPainPage ? ["large"] : [{ height }]}
+        detents={step.kind === "custom" || step.kind === "browse" || isPainPage ? ["large"] : [{ height }]}
         background={background}
         dragIndicator="hidden"
       />

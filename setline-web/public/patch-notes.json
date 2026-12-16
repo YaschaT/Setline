@@ -1,6 +1,17 @@
 {
   "notes": [
     {
+      "id": "2026-12-16",
+      "date": "2026-12-16",
+      "title": "Every exercise in Change exercise",
+      "items": [
+        "Change exercise has an All exercises button. It lists the closest matches first, then every exercise in Setline by muscle group, starting with the exercise's own group. Your own exercises are there too.",
+        "Search finds any exercise by name. When Setline doesn't have it, the free online exercise library does: pick one and it joins your own exercises, with its photos.",
+        "Replace in plan reaches All exercises too, so anything can go in your plan. Changing paused bench press? Flat bench press is first under Chest, and the other way round.",
+        "Swapping paused bench press for flat bench press, for today or in your plan, no longer keeps the 2-second pause. Flat bench starts from your own last time instead of a calibration set."
+      ]
+    },
+    {
       "id": "2026-12-15-3",
       "date": "2026-12-15",
       "title": "Your month on Nutrition, with advice that reads your weight",

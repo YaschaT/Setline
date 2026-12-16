@@ -31,7 +31,9 @@ enum SwapOutcome {
 /// often enough that it is not worth the risk.
 enum SwapStep: Equatable {
     case alternatives
-    case browse
+    /// Every exercise, the closest matches first: for today, or — reached
+    /// from `Replace in plan` — for the plan.
+    case browse(forPlan: Bool)
     case custom
     /// Choosing what goes into the program, before 15Rb asks how far.
     case replacePick
@@ -50,11 +52,17 @@ enum SwapStep: Equatable {
         }
     }
 
+    /// The step with a search field, which opens full height like `custom`.
+    var isBrowse: Bool {
+        if case .browse = self { return true }
+        return false
+    }
+
     /// Each step opens at its own top.
     var key: String {
         switch self {
         case .alternatives: return "alternatives"
-        case .browse: return "browse"
+        case .browse(let forPlan): return forPlan ? "browse-plan" : "browse"
         case .custom: return "custom"
         case .replacePick: return "replace-pick"
         case .scope(let id): return "scope-\(id)"
@@ -99,9 +107,11 @@ struct SwapSheet: View {
     @State private var customEquipment: Equipment = .machineSelectorised
     @State private var customIsCompound = false
     /// 15Rb opens on the narrowest reach. A program change still waits for an
-    /// explicit yes — `Vervangen` — because it is the one action here that
+    /// explicit yes — `Replace` — because it is the one action here that
     /// outlives the session (TRAINING_LOGIC §12.4).
     @State private var scope: ReplacementScope = .thisDay
+    /// What is typed into All exercises' search.
+    @State private var query = ""
     @FocusState private var nameFocused: Bool
 
     private var alternatives: [RankedAlternative] {
@@ -114,7 +124,7 @@ struct SwapSheet: View {
                 if !step.isPainPage { grabber }
                 switch step {
                 case .alternatives: alternativesStep
-                case .browse: browseStep
+                case .browse(let forPlan): browseStep(forPlan: forPlan)
                 case .custom: customStep
                 case .replacePick: replacePickStep
                 case .scope(let id): scopeStep(substituteID: id)
@@ -144,12 +154,13 @@ struct SwapSheet: View {
         // measured height, so every step opens full, as the set sheet does.
         // 31a and 31b are drawn as full pages on the ground.
         .presentationDetents(
-            step == .custom || step.isPainPage || typeSize.isAccessibilitySize ? [.large] : [.height(height)]
+            step == .custom || step.isBrowse || step.isPainPage || typeSize.isAccessibilitySize ? [.large] : [.height(height)]
         )
         .presentationBackground(step.isPainPage ? SL.Surface.ground : SL.Surface.raised)
         .presentationDragIndicator(.hidden)
         .slRespondsToTextSize()
         .onChange(of: step) { _, newStep in
+            if !newStep.isBrowse { query = "" }
             guard newStep == .custom else { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { nameFocused = true }
         }
@@ -173,7 +184,7 @@ struct SwapSheet: View {
             return min(value, 720)
         case .browse: return 680
         case .custom: return 520
-        case .replacePick: return min(260 + CGFloat(max(alternatives.count, 1)) * 64, 640)
+        case .replacePick: return min(316 + CGFloat(max(alternatives.count, 1)) * 64, 700)
         case .scope: return 640
         case .painQuestions, .painOptions: return 720
         }
@@ -477,7 +488,7 @@ struct SwapSheet: View {
             // there are any.
             if hasOpenSets {
                 toolLayout {
-                    toolButton("Bladeren", glyph: .search) { step = .browse }
+                    toolButton("All exercises", glyph: .search) { step = .browse(forPlan: false) }
                     toolButton("Your own exercise") { step = .custom }
                 }
             }
@@ -572,31 +583,91 @@ struct SwapSheet: View {
 
     // MARK: - Andere opties
 
-    private var browseStep: some View {
-        let options = app.browsableAlternatives(for: exercise.id, occupied: occupied, excluding: sessionExerciseIDs)
+    /// Everything Setline knows, for when the closest matches aren't it: the
+    /// closest first, as they are ranked, then every other exercise under its
+    /// muscle group — this exercise's own group first — and a search over all
+    /// of them that reaches the online library too. For the plan, a pick goes
+    /// on to 15Rb's scope instead of switching today.
+    private func browseStep(forPlan: Bool) -> some View {
+        let rows = SwapList.rows(sessions: app.sessions, favorites: app.favoriteExercises, custom: app.customExercises)
+        let closest = app.browsableAlternatives(for: exercise.id, occupied: occupied, excluding: sessionExerciseIDs)
+        let asked = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return VStack(alignment: .leading, spacing: 0) {
-            backLink { step = .alternatives }
-            Text("Other options")
+            backLink { step = forPlan ? .replacePick : .alternatives }
+            Text("All exercises")
                 .slTitle().foregroundStyle(SL.Ink.primary)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.top, SL.Space.s3)
-            Text("Broader than the recommendations. At the bottom are exercises that train the same muscle but change how the workout is set up.")
+            Text(forPlan
+                 ? "Pick what replaces \(exercise.name.lowercased()) in your plan. The closest matches come first, then every exercise by muscle group."
+                 : "Tap one to switch to it for today. The closest matches come first, then every exercise by muscle group.")
                 .slMeta().foregroundStyle(SL.Ink.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
 
-            if options.isEmpty {
-                Text("Nothing fits here either. Pick your own exercise.")
-                    .slBody().foregroundStyle(SL.Ink.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, SL.Space.s5)
+            SwapSearchField(query: $query, count: rows.count)
+                .padding(.top, SL.Space.s4)
+
+            if asked.isEmpty {
+                if !closest.isEmpty {
+                    SwapListHeading(title: "CLOSEST MATCHES")
+                    if forPlan { planChoices(closest) } else { alternativesList(closest) }
+                }
+                SwapExerciseSections(
+                    sections: SwapList.sections(
+                        rows, current: exercise.id, group: exercise.group,
+                        excluding: sessionExerciseIDs, listed: Set(closest.map(\.exercise.id))
+                    ),
+                    onPick: { pick($0, forPlan: forPlan) }
+                )
+            } else {
+                SwapSearchResults(
+                    query: asked,
+                    found: SwapList.search(asked, in: rows, current: exercise.id, excluding: sessionExerciseIDs),
+                    knownNames: Set(rows.map(\.name)),
+                    forPlan: forPlan,
+                    onPick: { pick($0, forPlan: forPlan) },
+                    onPickOnline: { pickOnline($0, forPlan: forPlan) }
+                )
             }
 
-            if !options.isEmpty {
-                alternativesList(options).padding(.top, SL.Space.s4)
+            if !forPlan {
+                secondaryLink("Your own exercise") { step = .custom }
+                    .padding(.top, SL.Space.s3)
             }
+        }
+    }
 
-            secondaryLink("Your own exercise") { step = .custom }
-                .padding(.top, SL.Space.s3)
+    /// Why today's swap happened, as the closest matches record it.
+    private var swapReason: SwapReason {
+        SwapContext(
+            currentExerciseID: exercise.id, role: .accessory,
+            isOccupied: occupied, painfulLoadTags: app.painfulLoadTags
+        ).reason
+    }
+
+    /// Today: switch to it. For the plan: on to where it applies.
+    private func pick(_ row: ExercisePicker.Row, forPlan: Bool) {
+        if forPlan {
+            scope = .thisDay
+            step = .scope(row.exerciseID)
+        } else {
+            onOutcome(.substitute(app.exercise(row.exerciseID), swapReason))
+        }
+    }
+
+    /// One from the online library becomes an exercise of your own first, as
+    /// the exercise picker adds it. Today it starts with a calibration set.
+    private func pickOnline(_ entry: ExerciseLibrary.Entry, forPlan: Bool) {
+        let custom = entry.customExercise()
+        guard forPlan else {
+            onOutcome(.custom(custom))
+            return
+        }
+        Task {
+            await app.addCustomExercise(custom)
+            scope = .thisDay
+            step = .scope(custom.id)
         }
     }
 
@@ -720,25 +791,35 @@ struct SwapSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
 
-            VStack(spacing: SL.Space.s2) {
-                ForEach(alternatives) { alternative in
-                    Button {
-                        scope = .thisDay
-                        step = .scope(alternative.exercise.id)
-                    } label: {
-                        alternativeFace(alternative, among: alternatives, leads: alternative.id == alternatives.first?.id)
-                        .slCard(radius: SL.Radius.md)
-                        .contentShape(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-                if alternatives.isEmpty {
-                    Text("No alternative to put in your plan.")
-                        .slBody().foregroundStyle(SL.Ink.secondary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
+            if alternatives.isEmpty {
+                Text("No close alternative. All exercises has every other one.")
+                    .slBody().foregroundStyle(SL.Ink.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, SL.Space.s5)
+            } else {
+                planChoices(alternatives).padding(.top, SL.Space.s5)
             }
-            .padding(.top, SL.Space.s5)
+
+            secondaryLink("All exercises") { step = .browse(forPlan: true) }
+                .padding(.top, SL.Space.s3)
+        }
+    }
+
+    /// The ranked choices as cards, each going on to 15Rb.
+    private func planChoices(_ items: [RankedAlternative]) -> some View {
+        VStack(spacing: SL.Space.s2) {
+            ForEach(items) { alternative in
+                Button {
+                    scope = .thisDay
+                    step = .scope(alternative.exercise.id)
+                } label: {
+                    alternativeFace(alternative, among: items, leads: alternative.id == items.first?.id)
+                    .slCard(radius: SL.Radius.md)
+                    .contentShape(RoundedRectangle(cornerRadius: SL.Radius.md, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
         }
     }
 
@@ -777,7 +858,7 @@ struct SwapSheet: View {
                     onOutcome(.replaceInProgram(substitute, chosen))
                 }
             } label: {
-                Text("Vervangen")
+                Text("Replace")
             }
             .buttonStyle(SLPrimaryButtonStyle())
             .padding(.top, SL.Space.s5)

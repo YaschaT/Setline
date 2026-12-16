@@ -128,9 +128,18 @@ public struct SessionSlot: Codable, Hashable, Sendable {
             exerciseID: active.exerciseID,
             role: plan.role,
             sets: active.prescription,
-            modifiers: plan.modifiers,
+            modifiers: modifiers(for: active.exerciseID),
             authoredNote: isProgrammedAsWritten ? plan.authoredNote : nil
         )
+    }
+
+    /// How the rows of an exercise in this slot are done. The plan's pause or
+    /// shortened range belongs to the exercise it was written for — the
+    /// paused bench press — and never follows a swap: flat bench press done
+    /// paused would have no history to compare with, and start over with a
+    /// calibration set.
+    public func modifiers(for exerciseID: String) -> SetModifiers {
+        exerciseID == plan.exerciseID ? plan.modifiers : .none
     }
 
     /// The rows the program prescribed, in order — aligned with
@@ -252,7 +261,7 @@ public struct SessionSlot: Codable, Hashable, Sendable {
             index: active.sets.count,
             weightKg: mostRecentWrittenSet?.weightKg ?? active.sets.last?.weightKg ?? fallbackWeightKg,
             reps: 0,
-            modifiers: plan.modifiers,
+            modifiers: modifiers(for: active.exerciseID),
             substitutedFrom: active.substitutedFromID,
             origin: .sessionAdded
         )
@@ -363,7 +372,7 @@ public struct SessionSlot: Codable, Hashable, Sendable {
                     index: index,
                     weightKg: prefillWeight,
                     reps: 0,
-                    modifiers: plan.modifiers,
+                    modifiers: modifiers(for: exerciseID),
                     substitutedFrom: standsInFor,
                     origin: setOrigin
                 )

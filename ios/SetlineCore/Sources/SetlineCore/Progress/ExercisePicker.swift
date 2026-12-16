@@ -62,7 +62,8 @@ public enum ExercisePicker {
         sessions: [TrainingSession],
         favorites: Set<String> = [],
         catalog: [String: Exercise] = ExerciseCatalog.all,
-        custom: [CustomExercise] = []
+        custom: [CustomExercise] = [],
+        mergesAliases: Bool = true
     ) -> [Row] {
         var last: [String: (date: Date, weightKg: Decimal?, reps: Int?)] = [:]
         for session in sessions where session.kind == .workout {
@@ -96,7 +97,10 @@ public enum ExercisePicker {
         let added = custom.compactMap { exercise in
             exercise.muscleGroup.map { row(id: exercise.id, name: exercise.name, group: $0) }
         }
-        return mergingAliases(all) + added.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        let sortedAdded = added.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        // The swap list merges by name instead: there, the paused bench press
+        // is a different choice from the flat one it shares a history with.
+        return (mergesAliases ? mergingAliases(all) : all) + sortedAdded
     }
 
     /// One row per physical exercise. The catalogue keys some exercises per

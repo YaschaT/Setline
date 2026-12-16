@@ -572,9 +572,7 @@ final class AppState {
                 guard let replacement = programReplacements.last(where: {
                     $0.originExerciseID == planned.exerciseID && $0.applies(toDay: day.id)
                 }) else { return planned }
-                var swapped = planned
-                swapped.exerciseID = replacement.substituteExerciseID
-                return swapped
+                return planned.replaced(by: replacement.substituteExerciseID)
             }
             return copy
         }

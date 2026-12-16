@@ -98,6 +98,7 @@ export const ExercisePicker = {
     favorites?: Set<string>;
     catalog?: Record<string, Exercise>;
     custom?: readonly CustomExercise[];
+    mergesAliases?: boolean;
   }): ExercisePicker_Row[] {
     const favorites = a.favorites ?? new Set<string>();
     const catalog = a.catalog ?? ExerciseCatalog.all;
@@ -136,7 +137,9 @@ export const ExercisePicker = {
     const added = (a.custom ?? [])
       .flatMap((exercise) => (exercise.muscleGroup === undefined ? [] : [row(exercise.id, exercise.name, exercise.muscleGroup)]))
       .sort((x, y) => x.name.localeCompare(y.name, undefined, { sensitivity: "base" }));
-    return [...ExercisePicker.mergingAliases(all), ...added];
+    // The swap list merges by name instead: there, the paused bench press is
+    // a different choice from the flat one it shares a history with.
+    return [...(a.mergesAliases ?? true ? ExercisePicker.mergingAliases(all) : all), ...added];
   },
 
   /**

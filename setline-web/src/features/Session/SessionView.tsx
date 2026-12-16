@@ -328,7 +328,10 @@ export function SessionView(p: {
         const exercise = outcome._0;
         runner.substitute({ slotIndex: index, with: exercise, reason: outcome._1 });
         const change = runner.latestUndo({ slotIndex: index })?.id;
-        show(`For today: ${exercise.name}. Weight starts empty.`, () => {
+        // The runner fills the weight in from the exercise's own history;
+        // only one never done the same way starts empty.
+        const filled = runner.slots[index].model.active.sets.some((set) => !LoggedSetNS.isLogged(set) && set.weightKg !== undefined);
+        show(filled ? `For today: ${exercise.name}.` : `For today: ${exercise.name}. Weight starts empty.`, () => {
           runner.undoChange({ slotIndex: index, ifLatestIs: change });
         });
         break;

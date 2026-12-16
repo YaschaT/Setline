@@ -333,7 +333,10 @@ struct SessionView: View {
         case .substitute(let exercise, let reason):
             runner.substitute(slotIndex: index, with: exercise, reason: reason)
             let change = runner.latestUndo(slotIndex: index)?.id
-            show("For today: \(exercise.name). Weight starts empty.") {
+            // The runner fills the weight in from the exercise's own history;
+            // only one never done the same way starts empty.
+            let filled = runner.slots[index].model.active.sets.contains { !$0.isLogged && $0.weightKg != nil }
+            show(filled ? "For today: \(exercise.name)." : "For today: \(exercise.name). Weight starts empty.") {
                 _ = runner.undoChange(slotIndex: index, ifLatestIs: change)
             }
         case .replaceInProgram(let exercise, let scope):

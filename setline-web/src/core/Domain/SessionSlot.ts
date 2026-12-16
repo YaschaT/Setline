@@ -12,7 +12,7 @@ import {
 import { deepEqual, uuid } from "../Support/swift";
 import { ExerciseResult, LoggedSet, PlannedExercise, SetPrescription } from "./Model";
 import { ProgramReplacement } from "./Substitution";
-import type { SetOrigin } from "./Vocabulary";
+import { SetModifiers, type SetOrigin } from "./Vocabulary";
 
 // A `mutating func` returns the updated slot. One that also returns a value
 // (`addSet`, `removeAddedSet`, `removeSet`, `undo`) returns `[slot, value]`.
@@ -215,9 +215,20 @@ export const SessionSlot = {
       exerciseID: self.active.exerciseID,
       role: self.plan.role,
       sets: self.active.prescription,
-      modifiers: self.plan.modifiers,
+      modifiers: SessionSlot.modifiers(self, { for: self.active.exerciseID }),
       authoredNote: isProgrammedAsWritten ? self.plan.authoredNote : undefined,
     });
+  },
+
+  /**
+   * How the rows of an exercise in this slot are done. The plan's pause or
+   * shortened range belongs to the exercise it was written for — the paused
+   * bench press — and never follows a swap: flat bench press done paused
+   * would have no history to compare with, and start over with a
+   * calibration set.
+   */
+  modifiers(self: SessionSlot, a: { for: string }): SetModifiers {
+    return a.for === self.plan.exerciseID ? self.plan.modifiers : SetModifiers.none;
   },
 
   /**
@@ -378,7 +389,7 @@ export const SessionSlot = {
       weightKg:
         SessionSlot.mostRecentWrittenSet(self)?.weightKg ?? sets[sets.length - 1]?.weightKg ?? a.fallbackWeightKg,
       reps: 0,
-      modifiers: self.plan.modifiers,
+      modifiers: SessionSlot.modifiers(self, { for: self.active.exerciseID }),
       substitutedFrom: self.active.substitutedFromID,
       origin: "sessionAdded",
     });
@@ -523,7 +534,7 @@ export const SessionSlot = {
           index,
           weightKg: a.prefillWeight,
           reps: 0,
-          modifiers: self.plan.modifiers,
+          modifiers: SessionSlot.modifiers(self, { for: exerciseID }),
           substitutedFrom: standsInFor,
           origin: setOrigin,
         }),

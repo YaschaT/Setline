@@ -91,6 +91,15 @@ public struct PlannedExercise: Codable, Hashable, Identifiable, Sendable {
         self.authoredNote = authoredNote
     }
 
+    /// The same place in the plan with another exercise in it, as a
+    /// replacement in the plan puts it. The sets and the role stay; the pause
+    /// and the note ("105–110 kg · 2 sec pause") were written for the old
+    /// exercise, so they go with it.
+    public func replaced(by exerciseID: String) -> PlannedExercise {
+        guard exerciseID != self.exerciseID else { return self }
+        return PlannedExercise(exerciseID: exerciseID, role: role, sets: sets)
+    }
+
     public var targetSets: Int { sets.count }
 
     /// The same exercise with fewer sets, for a lighter week. Keeps the first

@@ -13,7 +13,7 @@ import { JSONValue } from "../core/Legacy/JSONValue";
 import { ProgramCatalog, type Program } from "../core/Catalog/Program";
 import { PlanCatalog } from "../core/Catalog/PlanCatalog";
 import { ExerciseCatalog } from "../core/Catalog/ExerciseCatalog";
-import type { WorkoutDay, TrainingSession, PlannedExercise, Exercise, BodyMetric, NutritionTargets } from "../core/Domain/Model";
+import { PlannedExercise, type WorkoutDay, type TrainingSession, type Exercise, type BodyMetric, type NutritionTargets } from "../core/Domain/Model";
 import { Exercise as ExerciseNS, TrainingSession as TrainingSessionNS, LoggedSet } from "../core/Domain/Model";
 import { PlateInventory, type Experience } from "../core/Domain/Intake";
 import { NutritionEntry } from "../core/Nutrition/NutritionDay";
@@ -706,7 +706,7 @@ export class AppState {
           .reverse()
           .find((r) => r.originExerciseID === planned.exerciseID && ProgramReplacement.applies(r, { toDay: day.id }));
         if (!replacement) return planned;
-        return { ...planned, exerciseID: replacement.substituteExerciseID };
+        return PlannedExercise.replaced(planned, { by: replacement.substituteExerciseID });
       }),
     }));
   }
